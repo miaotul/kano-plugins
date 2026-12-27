@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "id": "civitai-red",
+  "name": "Civitai Red（完整版）",
+  "version": "1.0.0",
+  "description": "接入 civitai.red 完整开放模型市场（不屏蔽 NSFW 模型与预览图，支持 API Key 下载）。",
+  "author": "miaotul",
+  "homepage": "https://civitai.red",
+  "runtime": {
+    "entry": "dist/entry.js"
+  },
+  "permissions": {
+    "network": ["https://civitai.red", "https://civitai.com"]
+  },
+  "engines": {
+    "kano": "^1.0.4",
+    "pluginSdk": "^1.2.0"
+  },
+  "keywords": ["kano-plugin", "model-market", "civitai", "civitai-red"]
+}
