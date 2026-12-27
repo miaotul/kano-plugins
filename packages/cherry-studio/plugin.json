@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "id": "cherry-studio",
+  "name": "Cherry Studio",
+  "version": "1.0.0",
+  "description": "在 Kano 中一键拉起便携版或安装版 Cherry Studio 桌面客户端并自动注入本机免代理变量。",
+  "author": "miaotul",
+  "homepage": "https://cherry-ai.com",
+  "engines": {
+    "kano": "^1.0.5",
+    "pluginSdk": "^1.4.0"
+  },
+  "runtime": {
+    "entry": "./dist/entry.js"
+  },
+  "permissions": {
+    "fs": ["read"]
+  },
+  "keywords": ["kano-plugin", "app", "cherry-studio", "chat"]
+}

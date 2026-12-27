@@ -5,6 +5,11 @@ import { CudaAllocatorBackend, ThemeType, VramOptimization, XAttnOptimization } 
 
 const DEFAULT_CUDA_ALLOC_CONF = 'garbage_collection_threshold:0.9,max_split_size_mb:512'
 
+function hasA1111Commit(ctx: LaunchRuleContext, sha: string): boolean {
+  // Forge / Forge Neo uses a diverged Git history that already includes modern A1111 flags.
+  return ctx.repo?.forkId === 'forge' || ctx.isCommitAfter(sha)
+}
+
 function removeFlag(args: string[], flag: string, consumeValue: boolean = false): string[] {
   const next: string[] = []
 
@@ -41,7 +46,7 @@ function applyPrecisionArgs(ctx: LaunchRuleContext, args: string[], warnings: st
   let shouldUseNoHalf = backend === 'cpu' || explicitNoHalf
 
   if (requestedUpcastSampling) {
-    if (ctx.isCommitAfter('84d9ce30cb427759547bc7876ed80ab91787d175') && !shouldUseNoHalf) {
+    if (hasA1111Commit(ctx, '84d9ce30cb427759547bc7876ed80ab91787d175') && !shouldUseNoHalf) {
       nextArgs.push('--upcast-sampling')
     } else {
       shouldUseNoHalf = true
@@ -86,7 +91,7 @@ function buildVramArgs(ctx: LaunchRuleContext): string[] {
       args.push('--medvram')
       break
     case VramOptimization.MediumSdxl:
-      if (ctx.isCommitAfter('016554e43740e0b7ded75e89255de81270de9d6c')) {
+      if (hasA1111Commit(ctx, '016554e43740e0b7ded75e89255de81270de9d6c')) {
         args.push('--medvram-sdxl')
       } else {
         args.push('--medvram')
@@ -114,36 +119,36 @@ function buildXAttnArgs(ctx: LaunchRuleContext): string[] {
     case XAttnOptimization.AutoXformers:
       if (
         ctx.selection?.backend === 'directml' &&
-        ctx.isCommitAfter('d782a95967c9eea753df3333cd1954b6ec73eba0')
+        hasA1111Commit(ctx, 'd782a95967c9eea753df3333cd1954b6ec73eba0')
       ) {
         args.push('--opt-sub-quad-attention')
-      } else if (ctx.isCommitAfter('dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb')) {
+      } else if (hasA1111Commit(ctx, 'dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb')) {
         args.push('--xformers')
       }
       break
     case XAttnOptimization.ForceXformers:
-      if (ctx.isCommitAfter('3061cdb7b610d4ba7f1ea695d9d6364b591e5bc7')) {
+      if (hasA1111Commit(ctx, '3061cdb7b610d4ba7f1ea695d9d6364b591e5bc7')) {
         args.push('--force-enable-xformers')
       }
       break
     case XAttnOptimization.XformersFlashAttention:
-      if (ctx.isCommitAfter('3262e825cc542ff634e6ba2e3a162eafdc6c1bba')) {
+      if (hasA1111Commit(ctx, '3262e825cc542ff634e6ba2e3a162eafdc6c1bba')) {
         args.push('--xformers')
         args.push('--xformers-flash-attention')
       }
       break
     case XAttnOptimization.ScaledDotProduct:
-      if (ctx.isCommitAfter('fec0a895119a124a295e3dad5205de5766031dc7')) {
+      if (hasA1111Commit(ctx, 'fec0a895119a124a295e3dad5205de5766031dc7')) {
         args.push('--opt-sdp-attention')
       }
       break
     case XAttnOptimization.ScaledDotProductNoMem:
-      if (ctx.isCommitAfter('37acba263389e22bc46cfffc80b2ca8b76a85287')) {
+      if (hasA1111Commit(ctx, '37acba263389e22bc46cfffc80b2ca8b76a85287')) {
         args.push('--opt-sdp-no-mem-attention')
       }
       break
     case XAttnOptimization.SubQuad:
-      if (ctx.isCommitAfter('d782a95967c9eea753df3333cd1954b6ec73eba0')) {
+      if (hasA1111Commit(ctx, 'd782a95967c9eea753df3333cd1954b6ec73eba0')) {
         args.push('--opt-sub-quad-attention')
       }
       break
@@ -371,7 +376,7 @@ export async function compileSdWebuiLaunch(
     const enableInsecure = ctx.getParam<boolean>('enableInsecureExtensionAccess', false)
 
     if ((listen || share) && enableInsecure) {
-      if (ctx.isCommitAfter('dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb')) {
+      if (hasA1111Commit(ctx, 'dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb')) {
         finalArgs.push('--enable-insecure-extension-access')
       }
     }
@@ -380,7 +385,7 @@ export async function compileSdWebuiLaunch(
     if (skipInstall) {
       if (ctx.repo?.forkId === 'vladmandic') {
         finalArgs.push('--skip-requirements', '--skip-extensions', '--skip-git', '--skip-torch')
-      } else if (ctx.isCommitAfter('e79a0e09f5a5e50aeb8b13b0a1b6d12f4c18a5ea')) {
+      } else if (hasA1111Commit(ctx, 'e79a0e09f5a5e50aeb8b13b0a1b6d12f4c18a5ea')) {
         finalArgs.push('--skip-install')
       }
     }

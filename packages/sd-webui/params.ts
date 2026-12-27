@@ -279,6 +279,58 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     default: false
   },
 
+  {
+    id: 'pinSharedMemory',
+    label: '锁定共享内存 (Forge)',
+    description: 'Forge / Forge Neo 开启共享内存锁页，减少 8GB 显存切换抖动',
+    type: 'boolean',
+    group: 'performance',
+    order: 11,
+    audience: 'basic',
+    available: { forks: ['forge'] },
+    default: false,
+    cli: '--pin-shared-memory'
+  },
+
+  {
+    id: 'cudaMalloc',
+    label: '启用 CUDA Malloc (Forge)',
+    description: 'Forge / Forge Neo 使用 PyTorch 原生异步 CUDA 显存分配',
+    type: 'boolean',
+    group: 'performance',
+    order: 12,
+    audience: 'basic',
+    available: { and: [{ forks: ['forge'] }, { backend: ['cuda'] }] },
+    default: false,
+    cli: '--cuda-malloc'
+  },
+
+  {
+    id: 'cudaStream',
+    label: '启用 CUDA Stream (Forge)',
+    description: 'Forge / Forge Neo 异步 CUDA 流加载，加速模型切换与推理',
+    type: 'boolean',
+    group: 'performance',
+    order: 13,
+    audience: 'basic',
+    available: { and: [{ forks: ['forge'] }, { backend: ['cuda'] }] },
+    default: false,
+    cli: '--cuda-stream'
+  },
+
+  {
+    id: 'adNoHuggingface',
+    label: 'ADetailer 离线模式',
+    description: '跳过 ADetailer 启动时访问 HuggingFace 检查模型，避免国内网络卡顿',
+    type: 'boolean',
+    group: 'advanced',
+    order: 7,
+    audience: 'basic',
+    available: { forks: ['forge'] },
+    default: false,
+    cli: '--ad-no-huggingface'
+  },
+
   // === 网络设置 ===
 
   {

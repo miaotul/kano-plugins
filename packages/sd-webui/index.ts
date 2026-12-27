@@ -20,9 +20,11 @@ const appContribution: PluginAppContribution = {
     { type: 'file', pattern: 'launch.py', weight: 10 },
     { type: 'file', pattern: 'webui.py', weight: 8 },
     { type: 'folder', pattern: 'modules', weight: 5 },
+    { type: 'folder', pattern: 'modules_forge', weight: 10 },
     { type: 'git-remote', pattern: 'AUTOMATIC1111/stable-diffusion-webui', weight: 20 },
     { type: 'git-remote', pattern: 'vladmandic/automatic', weight: 20 },
-    { type: 'git-remote', pattern: 'lllyasviel/stable-diffusion-webui-forge', weight: 20 }
+    { type: 'git-remote', pattern: 'lllyasviel/stable-diffusion-webui-forge', weight: 20 },
+    { type: 'git-remote', pattern: 'Haoming02/sd-webui-forge-classic', weight: 20 }
   ],
   async detect(path, api) {
     const entries = await api.fs.listDir(path)
@@ -78,7 +80,7 @@ const appContribution: PluginAppContribution = {
       order: 6
     }
   ],
-  python: { minVersion: '3.10', maxVersion: '3.11' },
+  python: { minVersion: '3.10', maxVersion: '3.13' },
   discoverImport,
   launchProvider,
   modelProvider,

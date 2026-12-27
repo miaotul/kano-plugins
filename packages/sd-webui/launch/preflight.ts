@@ -169,7 +169,7 @@ export function evaluateSdWebuiRuntime(
   )
 
   const numpyVersion = getRuntimePackageVersion(facts.runtime, 'numpy')
-  if ((parseMajorVersion(numpyVersion) || 0) >= 2) {
+  if (facts.repo?.forkId !== 'forge' && (parseMajorVersion(numpyVersion) || 0) >= 2) {
     checks.push(
       createLaunchCheck(
         'sd-webui-numpy-major-version',

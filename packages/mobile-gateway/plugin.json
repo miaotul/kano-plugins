@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "id": "mobile-gateway",
+  "name": "手机 AI 联动网关",
+  "version": "1.0.0",
+  "description": "托管本地手机总入口网关（8787 端口），配合 EasyTier 在手机上统一访问 Forge Neo、酒馆与本地对话。",
+  "author": "miaotul",
+  "homepage": "https://github.com/miaotul/kano-plugins",
+  "engines": {
+    "kano": "^1.0.5",
+    "pluginSdk": "^1.4.0"
+  },
+  "runtime": {
+    "entry": "./dist/entry.js"
+  },
+  "permissions": {
+    "fs": ["read"]
+  },
+  "keywords": ["kano-plugin", "app", "mobile", "gateway", "easytier"]
+}

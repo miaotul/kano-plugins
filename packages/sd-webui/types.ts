@@ -83,13 +83,24 @@ export function detectForkFromRemote(
 
   if (url.includes('vladmandic')) return 'vladmandic'
   if (url.includes('automatic1111')) return 'automatic1111'
-  if (url.includes('lllyasviel') || url.includes('forge')) return 'forge'
+  if (
+    url.includes('lllyasviel') ||
+    url.includes('forge') ||
+    url.includes('haoming02') ||
+    url.includes('forge-classic')
+  ) {
+    return 'forge'
+  }
 
   if (branch.includes('sdnext') || tags.some((tag) => tag.includes('sdnext'))) {
     return 'vladmandic'
   }
 
-  if (branch.includes('forge') || tags.some((tag) => tag.includes('forge'))) {
+  if (
+    branch.includes('forge') ||
+    branch === 'neo' ||
+    tags.some((tag) => tag.includes('forge') || tag.includes('neo'))
+  ) {
     return 'forge'
   }
 

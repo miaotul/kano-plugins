@@ -37,6 +37,23 @@ export const LAUNCH_PRESETS: LaunchPreset[] = [
     available: { minCommit: '016554e43740e0b7ded75e89255de81270de9d6c' }
   },
   {
+    id: 'forge-neo-8gb',
+    name: 'Forge Neo 8GB 推荐',
+    description: '适配 Forge Neo 8GB 显存（开启异步显存流、跳过重复装包与 HF 探测）',
+    icon: 'i-lucide-sparkles',
+    params: {
+      vramOptimization: VramOptimization.None,
+      xattnOptimization: XAttnOptimization.Auto,
+      pinSharedMemory: true,
+      cudaMalloc: true,
+      cudaStream: true,
+      adNoHuggingface: true,
+      skipInstall: true,
+      api: true
+    },
+    available: { forks: ['forge'] }
+  },
+  {
     id: 'api-only',
     name: '仅 API',
     description: '无 Web 界面，仅运行 API',

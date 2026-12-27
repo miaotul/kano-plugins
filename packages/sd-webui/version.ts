@@ -52,6 +52,12 @@ export const versionProvider: VersionProvider = {
       name: 'Forge',
       url: 'https://github.com/lllyasviel/stable-diffusion-webui-forge.git',
       description: 'ControlNet 作者维护的分支'
+    },
+    {
+      id: 'forge-neo',
+      name: 'Forge Neo (Classic Neo)',
+      url: 'https://github.com/Haoming02/sd-webui-forge-classic.git',
+      description: '活跃维护的 Forge Neo 分支，原生支持 Python 3.13 / Illustrious / Flux'
     }
   ],
 

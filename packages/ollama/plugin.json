@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "id": "ollama",
+  "name": "Ollama 本地模型服务",
+  "version": "1.0.0",
+  "description": "托管本地 Ollama 推理服务，锁盘管理模型目录并向 Kano 生态暴露 OpenAI 兼容端点。",
+  "author": "miaotul",
+  "homepage": "https://ollama.com",
+  "engines": {
+    "kano": "^1.0.5",
+    "pluginSdk": "^1.4.0"
+  },
+  "runtime": {
+    "entry": "./dist/entry.js"
+  },
+  "permissions": {
+    "fs": ["read"]
+  },
+  "keywords": ["kano-plugin", "app", "ollama", "llm", "inference"]
+}

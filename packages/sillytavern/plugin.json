@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "id": "sillytavern",
+  "name": "SillyTavern 酒馆",
+  "version": "1.0.0",
+  "description": "使用 Node.js 启动本地 SillyTavern 角色扮演酒馆，并在 Kano 内嵌打开界面。",
+  "author": "miaotul",
+  "homepage": "https://github.com/SillyTavern/SillyTavern",
+  "engines": {
+    "kano": "^1.0.5",
+    "pluginSdk": "^1.4.0"
+  },
+  "runtime": {
+    "entry": "./dist/entry.js"
+  },
+  "permissions": {
+    "fs": ["read"]
+  },
+  "keywords": ["kano-plugin", "app", "sillytavern", "roleplay", "node"]
+}

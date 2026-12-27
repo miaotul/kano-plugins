@@ -1,0 +1,33 @@
+{
+  "name": "@miaotul/kano-plugin-ollama",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Manage local Ollama server and expose LlmEndpoints in Kano",
+  "keywords": [
+    "kano-plugin",
+    "app",
+    "ollama",
+    "llm",
+    "inference"
+  ],
+  "files": [
+    "plugin.json",
+    "dist",
+    "kano-release.json"
+  ],
+  "kano": {
+    "manifest": "plugin.json"
+  },
+  "scripts": {
+    "dev": "kano-plugin dev",
+    "build": "kano-plugin build",
+    "check": "kano-plugin check"
+  },
+  "peerDependencies": {
+    "vue": "^3.4.0"
+  },
+  "devDependencies": {
+    "@syncshio/kano-plugin-sdk": "^1.4.0",
+    "vite": "^8.3.1"
+  }
+}
