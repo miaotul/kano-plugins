@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Continue'
 $repo = Split-Path $PSScriptRoot -Parent
 $logDir = 'D:\AI\Kano_Data'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
