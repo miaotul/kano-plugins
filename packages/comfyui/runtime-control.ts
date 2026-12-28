@@ -1,6 +1,26 @@
-import type { PluginApi } from '@syncshio/kano-plugin-sdk'
+import type { AppStatus, LaunchSubPhase, PluginApi } from '@syncshio/kano-plugin-sdk'
 
 type Http = PluginApi['http']
+
+export type RuntimeConnectionPhase = 'waiting-start' | 'readiness-failed' | 'ready'
+
+const STARTING_PHASES = new Set<LaunchSubPhase>([
+  'planning',
+  'preparing-env',
+  'preflight',
+  'spawning',
+  'probing-ready'
+])
+
+export function resolveRuntimeConnectionPhase(
+  appStatus: AppStatus,
+  sessionPhase?: LaunchSubPhase | null
+): RuntimeConnectionPhase {
+  if (appStatus === 'starting') return 'waiting-start'
+  if (sessionPhase && STARTING_PHASES.has(sessionPhase)) return 'waiting-start'
+  if (sessionPhase === 'readiness-failed') return 'readiness-failed'
+  return 'ready'
+}
 
 export interface RuntimeStatus {
   pending: number

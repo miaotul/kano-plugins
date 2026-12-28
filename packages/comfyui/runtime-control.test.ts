@@ -11,6 +11,7 @@ import {
   parseQueueDetails,
   parseRuntimeStatus,
   readRuntimeStatus,
+  resolveRuntimeConnectionPhase,
   sendRuntimeCommand,
   type LiveExecutionState
 } from './runtime-control'
@@ -110,6 +111,16 @@ it('uses device-reported free memory when present and disables interrupt only fo
   expect(hasQueuedWork({ ...idle, running: 1 })).toBe(true)
   expect(hasQueuedWork(idle)).toBe(false)
   expect(hasQueuedWork(undefined)).toBe(false)
+})
+
+it('resolves startup waiting and readiness phases before polling ComfyUI endpoints', () => {
+  expect(resolveRuntimeConnectionPhase('starting', 'spawning')).toBe('waiting-start')
+  expect(resolveRuntimeConnectionPhase('running', 'probing-ready')).toBe('waiting-start')
+  expect(resolveRuntimeConnectionPhase('running', 'preflight')).toBe('waiting-start')
+  expect(resolveRuntimeConnectionPhase('running', 'readiness-failed')).toBe('readiness-failed')
+  expect(resolveRuntimeConnectionPhase('running', 'ready')).toBe('ready')
+  expect(resolveRuntimeConnectionPhase('running', null)).toBe('ready')
+  expect(resolveRuntimeConnectionPhase('running', undefined)).toBe('ready')
 })
 
 function encodeBinary(bytes: number[]): string {
