@@ -210,16 +210,39 @@ function checkHipRuntime(
     )
   } else if (backend === 'hip' && hipRuntimeReady && cudaAvailable === false) {
     const isWindows = /win/i.test(facts.host.os.platform || facts.host.os.name)
+    const hipErrorName = readProbeString(torchProbeDetails, 'hip_error_name')
+    const hipErrorString = readProbeString(torchProbeDetails, 'hip_error_string')
+    const rawWarnings = Array.isArray(torchProbeDetails?.cuda_warnings)
+      ? torchProbeDetails.cuda_warnings
+      : []
+    const firstWarning = rawWarnings.find(
+      (item): item is string => typeof item === 'string' && item.trim().length > 0
+    )
+    const stderrLine = probes['torch-runtime']?.stderr
+      ?.split(/\r?\n/)
+      .map((item) => item.trim())
+      .find((item) => /hip|rocm|cuda|driver|device|error|warning/i.test(item))
+    const detailReason =
+      hipErrorName || hipErrorString
+        ? `${hipErrorName || hipErrorString}${hipErrorString && hipErrorName && hipErrorString !== hipErrorName ? `: ${hipErrorString}` : ''}`
+        : firstWarning || stderrLine || ''
+    const clippedReason =
+      detailReason.length > 160 ? `${detailReason.slice(0, 159)}…` : detailReason
+    const unmaskedAvailable = readProbeBoolean(torchProbeDetails, 'unmasked_cuda_available')
     checks.push(
       createLaunchCheck(
         'sd-webui-hip-runtime-unavailable',
         'runtime',
         false,
         'error',
-        '已检测到 ROCm 版 PyTorch，但未能初始化 AMD GPU',
-        isWindows
-          ? '请确认显卡支持当前 ROCm 版本并更新至最新 AMD Adrenalin 驱动，或改用 DirectML / CPU'
-          : '请确认显卡支持当前 ROCm 版本、内核 amdgpu/kfd 驱动正常且当前用户具备 render/video 权限',
+        unmaskedAvailable
+          ? '当前设备序号限制导致 PyTorch 无法识别 AMD GPU'
+          : `已检测到 ROCm 版 PyTorch，但未能初始化 AMD GPU${clippedReason ? `（${clippedReason}）` : ''}`,
+        unmaskedAvailable
+          ? '未限制设备序号时 PyTorch 可检测到 AMD GPU；请检查多卡/核显配置或改用自动设备选择'
+          : isWindows
+            ? '请确认显卡支持当前 ROCm 版本并安装匹配的 AMD Adrenalin 驱动后重启，或改用 DirectML / CPU'
+            : '请确认显卡支持当前 ROCm 版本、内核 amdgpu/kfd 驱动正常且当前用户具备 render/video 权限',
         [openPythonSettingsAction(), switchToCpuBackendAction()]
       )
     )

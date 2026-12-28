@@ -32,6 +32,72 @@ function backendDisplayName(backend: string): string {
   }
 }
 
+function clipDiagnostic(value: string, maxLen = 160): string {
+  const singleLine = value.replace(/\s+/g, ' ').trim()
+  return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen - 1)}…` : singleLine
+}
+
+function readHipDiagnostics(
+  details: Record<string, unknown> | undefined,
+  stderr?: string
+): {
+  unmaskedAvailable: boolean
+  unmaskedDevicesText: string
+  activeMaskText: string
+  reason: string
+} {
+  const unmaskedAvailable = details?.unmasked_cuda_available === true
+  const rawDevices = Array.isArray(details?.unmasked_devices) ? details.unmasked_devices : []
+  const unmaskedDevicesText = rawDevices
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return ''
+      const record = entry as Record<string, unknown>
+      const idx = typeof record.index === 'number' ? record.index : undefined
+      const name = typeof record.name === 'string' ? record.name.trim() : ''
+      const arch = typeof record.gcn_arch === 'string' ? record.gcn_arch.trim() : ''
+      if (!name) return ''
+      return `${idx !== undefined ? `${idx}: ` : ''}${name}${arch ? ` (${arch})` : ''}`
+    })
+    .filter(Boolean)
+    .join('、')
+
+  const rawEnv =
+    details?.visible_devices_env && typeof details.visible_devices_env === 'object'
+      ? (details.visible_devices_env as Record<string, unknown>)
+      : undefined
+  const activeMaskText = ['HIP_VISIBLE_DEVICES', 'CUDA_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES']
+    .map((key) => (typeof rawEnv?.[key] === 'string' && rawEnv[key] ? `${key}=${rawEnv[key]}` : ''))
+    .filter(Boolean)
+    .join(', ')
+
+  const hipErrorName =
+    typeof details?.hip_error_name === 'string' ? details.hip_error_name.trim() : ''
+  const hipErrorString =
+    typeof details?.hip_error_string === 'string' ? details.hip_error_string.trim() : ''
+  const hipErrorCode =
+    typeof details?.hip_error_code === 'number' ? details.hip_error_code : undefined
+  let reason = ''
+  if (hipErrorName || hipErrorString) {
+    const codePart = hipErrorCode !== undefined ? ` (${hipErrorCode})` : ''
+    const detailPart =
+      hipErrorString && hipErrorString !== hipErrorName ? `: ${hipErrorString}` : ''
+    reason = clipDiagnostic(`${hipErrorName || hipErrorString}${codePart}${detailPart}`)
+  } else if (Array.isArray(details?.cuda_warnings)) {
+    const firstWarning = details.cuda_warnings.find(
+      (item): item is string => typeof item === 'string' && item.trim().length > 0
+    )
+    if (firstWarning) reason = clipDiagnostic(firstWarning)
+  } else if (stderr) {
+    const line = stderr
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .find((item) => /hip|rocm|cuda|driver|device|error|warning/i.test(item))
+    if (line) reason = clipDiagnostic(line)
+  }
+
+  return { unmaskedAvailable, unmaskedDevicesText, activeMaskText, reason }
+}
+
 async function checkConfiguredPaths(
   facts: LaunchFacts,
   api: PluginApi
@@ -514,25 +580,44 @@ export async function runComfyuiPreflight(
             : ''
       const hasHipTorch = Boolean(details?.hip_version || facts.runtime.torch?.hipVersion)
       const isWinHost = /win/i.test(facts.host.os.platform || facts.host.os.name)
-      const suggestion =
-        backend === 'hip'
-          ? hasHipTorch
-            ? isWinHost
-              ? '已检测到 ROCm 版 PyTorch，但未能初始化 AMD GPU；请确认显卡支持 ROCm 7.2（如 RX 7000 / 9000 系列）并更新至最新 AMD Adrenalin 驱动'
-              : '已检测到 ROCm 版 PyTorch，但未能初始化 AMD GPU；请确认显卡支持当前 ROCm 版本、内核 amdgpu/kfd 驱动正常且当前用户具备 render/video 权限'
-            : '当前环境未安装 ROCm 版 PyTorch，请切换到 ROCm 环境或改用 CPU'
-          : '请选择匹配的 PyTorch 环境或生成引擎'
-      checks.push(
-        createLaunchCheck(
-          'comfyui-backend-runtime',
-          'runtime',
-          false,
-          'error',
-          `当前 Python 环境无法使用 ${backendLabel} 后端${probeError ? `：${probeError}` : ''}`,
-          suggestion,
-          pythonActions
+      const hipDiag = backend === 'hip' ? readHipDiagnostics(details, probe?.stderr) : undefined
+      if (backend === 'hip' && hasHipTorch && hipDiag?.unmaskedAvailable) {
+        checks.push(
+          createLaunchCheck(
+            'comfyui-backend-runtime',
+            'runtime',
+            false,
+            'error',
+            `当前设备序号限制导致 PyTorch 无法识别 AMD GPU${hipDiag.activeMaskText ? `（${hipDiag.activeMaskText}）` : ''}`,
+            `${hipDiag.unmaskedDevicesText ? `未限制设备序号时检测到：${hipDiag.unmaskedDevicesText}。` : ''}请在启动参数中清空「CUDA 设备」或设为 all（或改填对应设备序号）`,
+            [
+              { id: LAUNCH_CHECK_ACTION_IDS.OpenLaunchSettings, label: '启动参数' },
+              ...pythonActions
+            ]
+          )
         )
-      )
+      } else {
+        const displayReason = probeError || (backend === 'hip' ? hipDiag?.reason || '' : '')
+        const suggestion =
+          backend === 'hip'
+            ? hasHipTorch
+              ? isWinHost
+                ? '已检测到 ROCm 版 PyTorch，但未能初始化 AMD GPU；请确认显卡支持 ROCm 7.2（如 RX 7000 / 9000 系列）并安装匹配的 AMD Adrenalin 驱动后重启；若同时启用了核显，可在启动参数中将「CUDA 设备」设为 all 排查'
+                : '已检测到 ROCm 版 PyTorch，但未能初始化 AMD GPU；请确认显卡支持当前 ROCm 版本、内核 amdgpu/kfd 驱动正常且当前用户具备 render/video 权限'
+              : '当前环境未安装 ROCm 版 PyTorch，请切换到 ROCm 环境或改用 CPU'
+            : '请选择匹配的 PyTorch 环境或生成引擎'
+        checks.push(
+          createLaunchCheck(
+            'comfyui-backend-runtime',
+            'runtime',
+            false,
+            'error',
+            `当前 Python 环境无法使用 ${backendLabel} 后端${displayReason ? `：${displayReason}` : ''}`,
+            suggestion,
+            pythonActions
+          )
+        )
+      }
     } else if (details?.[signal] !== true) {
       checks.push(
         createLaunchCheck(

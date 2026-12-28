@@ -21,6 +21,7 @@ import {
   type RuntimeProbes
 } from './preflight/backend-runtime-checks'
 import { CudaAllocatorBackend, XAttnOptimization } from '../types'
+import { hasInstalledClipPackage, shouldManageSdWebuiClip } from './dependencies'
 import { readNumberParam } from './preflight/params'
 import { getRuntimeFactsWarning, parseMajorVersion } from './preflight/probe-values'
 
@@ -178,6 +179,20 @@ export function evaluateSdWebuiRuntime(
         'warning',
         `当前环境中的 numpy 版本为 ${numpyVersion}，部分 SD-WebUI 分支和扩展仍要求 numpy < 2`,
         '如遇到启动或扩展加载异常，建议先将 numpy 降级到 2 以下',
+        [openPythonSettingsAction()]
+      )
+    )
+  }
+
+  if (runtimeKnown && shouldManageSdWebuiClip(facts) && !hasInstalledClipPackage(facts.runtime)) {
+    checks.push(
+      createLaunchCheck(
+        'sd-webui-clip-missing',
+        'runtime',
+        false,
+        'warning',
+        '当前环境未检测到 clip（OpenAI CLIP），由 WebUI 启动脚本直接调用内置 pip 构建旧版源码包可能因新版 setuptools 移除 pkg_resources 而失败',
+        '建议在「Python 与依赖」中关闭「跳过启动前依赖准备」由 Kano 自动补装，或手动安装 clip 后再启动',
         [openPythonSettingsAction()]
       )
     )

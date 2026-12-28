@@ -10,6 +10,7 @@ import { PARAM_DEFINITIONS, PARAM_GROUPS } from './params'
 import { LAUNCH_PRESETS } from './presets'
 import { detectForkFromRemote } from './types'
 import { buildLaunchPrelude, compileSdWebuiLaunch } from './launch/compile'
+import { getSdWebuiDependencies } from './launch/dependencies'
 import { runSdWebuiPreflight } from './launch/preflight'
 
 export const launchProvider: LaunchProvider = {
@@ -20,6 +21,7 @@ export const launchProvider: LaunchProvider = {
     script: 'launch.py',
     prelude: (ctx) => buildLaunchPrelude(ctx.getParam<boolean>('useAccelerate', false))
   },
+  dependencies: getSdWebuiDependencies,
 
   params: PARAM_DEFINITIONS,
   groups: PARAM_GROUPS,

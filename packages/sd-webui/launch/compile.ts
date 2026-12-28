@@ -232,6 +232,19 @@ function shouldSetDeviceId(
   return ordinal !== 0 && !['cuda', 'cpu', 'hip', 'zluda', 'level-zero'].includes(backend)
 }
 
+const DISCRETE_HIP_VRAM_THRESHOLD_MB = 4096
+
+function shouldPinSelectedHipDevice(ctx: LaunchRuleContext): boolean {
+  if (ctx.os !== 'windows') return true
+  const discreteHipCandidates = (ctx.capabilities?.candidates ?? []).filter(
+    (candidate) =>
+      candidate.backend === 'hip' &&
+      candidate.selectable &&
+      candidate.vramMB >= DISCRETE_HIP_VRAM_THRESHOLD_MB
+  )
+  return discreteHipCandidates.length > 1
+}
+
 function applyDeviceBindingEnv(
   ctx: LaunchRuleContext,
   backend: NonNullable<LaunchRuleContext['selection']>['backend'],
@@ -239,11 +252,16 @@ function applyDeviceBindingEnv(
 ): void {
   if (backend === 'cuda' && ctx.selection?.gpuOrdinal !== undefined) {
     env.CUDA_VISIBLE_DEVICES = String(ctx.selection.gpuOrdinal)
-  } else {
+  } else if (backend !== 'hip') {
+    // Do not set CUDA_VISIBLE_DEVICES=-1 under HIP; Windows amdhip64_7.dll also reads CUDA_VISIBLE_DEVICES.
     env.CUDA_VISIBLE_DEVICES = '-1'
   }
 
-  if (['hip', 'zluda'].includes(backend) && ctx.selection?.gpuOrdinal !== undefined) {
+  if (backend === 'hip') {
+    if (ctx.selection?.gpuOrdinal !== undefined && shouldPinSelectedHipDevice(ctx)) {
+      env.HIP_VISIBLE_DEVICES = String(ctx.selection.gpuOrdinal)
+    }
+  } else if (backend === 'zluda' && ctx.selection?.gpuOrdinal !== undefined) {
     env.HIP_VISIBLE_DEVICES = String(ctx.selection.gpuOrdinal)
   } else {
     env.HIP_VISIBLE_DEVICES = '-1'
