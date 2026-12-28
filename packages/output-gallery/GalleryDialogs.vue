@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { PluginApi } from '@syncshio/kano-plugin-sdk'
 import { Button, Checkbox, Dialog, InputText, resolvePath } from '@syncshio/kano-plugin-sdk/host'
 import type { GalleryRpcFolderSummary, GalleryRpcTag } from './gallery-rpc'
+import { TAG_DOT_CLASS } from './output-gallery'
 
 export type ActiveGalleryDialog =
   | { kind: 'add-root' }
@@ -40,12 +41,12 @@ const rootLabel = ref('')
 
 const tagName = ref('')
 const tagColor = ref<GalleryRpcTag['color']>('neutral')
-const colorOptions: Array<{ value: GalleryRpcTag['color']; label: string; dot: string }> = [
-  { value: 'neutral', label: '中性', dot: 'bg-text-muted' },
-  { value: 'info', label: '蓝紫', dot: 'bg-accent' },
-  { value: 'success', label: '绿色', dot: 'bg-success-dot' },
-  { value: 'warning', label: '琥珀', dot: 'bg-warning-dot' },
-  { value: 'danger', label: '红色', dot: 'bg-danger-dot' }
+const colorOptions: Array<{ value: GalleryRpcTag['color']; label: string }> = [
+  { value: 'neutral', label: '中性' },
+  { value: 'info', label: '蓝紫' },
+  { value: 'success', label: '绿色' },
+  { value: 'warning', label: '琥珀' },
+  { value: 'danger', label: '红色' }
 ]
 
 const checkedTagIds = ref<number[]>([])
@@ -92,7 +93,7 @@ watch(
 async function pickLocalFolder() {
   if (!props.api.ui?.openDirectory) return
   const picked = await props.api.ui.openDirectory({
-    title: '选择自定义图库目录',
+    title: '选择自定义资产目录',
     defaultPath: rootPath.value || undefined
   })
   if (picked) {
@@ -248,7 +249,11 @@ const isRemote = computed(() => props.api.meta?.isRemoteServer?.() ?? false)
             :aria-pressed="tagColor === opt.value"
             @click="tagColor = opt.value"
           >
-            <span class="size-2 rounded-full" :class="opt.dot" aria-hidden="true" />
+            <span
+              class="size-2 rounded-full"
+              :class="TAG_DOT_CLASS[opt.value]"
+              aria-hidden="true"
+            />
             <span>{{ opt.label }}</span>
           </button>
         </div>
@@ -265,14 +270,14 @@ const isRemote = computed(() => props.api.meta?.isRemoteServer?.() ?? false)
     </template>
   </Dialog>
 
-  <!-- 管理图片标签 -->
+  <!-- 管理资产标签 -->
   <Dialog
     :visible="dialog?.kind === 'assign-tags'"
     modal
     :header="
       dialog?.kind === 'assign-tags' && dialog.paths.length > 1
-        ? `为 ${dialog.paths.length} 个文件管理标签`
-        : '管理图片标签'
+        ? `为 ${dialog.paths.length} 个资产管理标签`
+        : '管理资产标签'
     "
     class="w-[min(28rem,92vw)]"
     @update:visible="!$event && emit('close')"
@@ -310,7 +315,7 @@ const isRemote = computed(() => props.api.meta?.isRemoteServer?.() ?? false)
           >
             <span
               class="size-2 shrink-0 rounded-full"
-              :class="colorOptions.find((c) => c.value === tag.color)?.dot ?? 'bg-text-muted'"
+              :class="TAG_DOT_CLASS[tag.color] ?? TAG_DOT_CLASS.neutral"
               aria-hidden="true"
             />
             <span class="truncate">{{ tag.name }}</span>
@@ -318,7 +323,7 @@ const isRemote = computed(() => props.api.meta?.isRemoteServer?.() ?? false)
           <span class="text-xs tabular-nums text-text-muted">{{ tag.count }}</span>
         </li>
       </ul>
-      <p v-else class="kano-field-hint">暂无标签，请在上方创建一个新标签。</p>
+      <p v-else class="kano-field-hint">暂无标签</p>
     </div>
     <template #footer>
       <Button severity="secondary" label="取消" :disabled="busy" @click="emit('close')" />
@@ -382,11 +387,15 @@ const isRemote = computed(() => props.api.meta?.isRemoteServer?.() ?? false)
           id="gallery-move-new-sub"
           v-model="newSubfolder"
           class="w-full"
-          placeholder="留空则直接放入上方目标目录"
+          placeholder="可选，如 2026-04"
         />
       </div>
-      <p v-if="resolvedMoveTarget" class="kano-field-hint truncate" :title="resolvedMoveTarget">
-        最终路径：{{ resolvedMoveTarget }}
+      <p
+        v-if="newSubfolder.trim() && resolvedMoveTarget"
+        class="kano-field-hint truncate"
+        :title="resolvedMoveTarget"
+      >
+        {{ resolvedMoveTarget }}
       </p>
     </form>
     <template #footer>

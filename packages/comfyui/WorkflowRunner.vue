@@ -1028,7 +1028,7 @@ async function openOutputsTab() {
               size="small"
               text
               severity="secondary"
-              label="打开输出图库"
+              label="打开资产库"
               icon="i-lucide-image"
               @click="openOutputsTab"
             />
@@ -1108,7 +1108,7 @@ async function openOutputsTab() {
           <Button
             severity="secondary"
             icon="i-lucide-image"
-            label="在输出图库查看"
+            label="在资产库查看"
             @click="openOutputsTab"
           />
           <Button label="关闭" @click="lightboxOutput = undefined" />

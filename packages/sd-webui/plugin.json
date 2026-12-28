@@ -2,13 +2,13 @@
   "manifestVersion": 1,
   "id": "sd-webui",
   "name": "Stable Diffusion WebUI",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "支持 Automatic1111/Vladmandic/Forge 等 SD WebUI 变体",
   "author": "AUTOMATIC1111",
   "homepage": "https://github.com/AUTOMATIC1111/stable-diffusion-webui",
   "engines": {
-    "kano": "^1.0.5",
-    "pluginSdk": "^1.4.0"
+    "kano": "^1.1.5",
+    "pluginSdk": "^1.5.3"
   },
   "runtime": {
     "entry": "./dist/entry.js"

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Button, KanoIcon } from '@syncshio/kano-plugin-sdk/host'
+import FavoriteStarIcon from './FavoriteStarIcon.vue'
+import GalleryFolderTree, { type SidebarTreeRow } from './GalleryFolderTree.vue'
 import type { GalleryRoot } from './connect'
 import type { GalleryRpcFolderSummary, GalleryRpcTag } from './gallery-rpc'
-import { normalizePathKey } from './output-gallery'
+import { TAG_DOT_CLASS, normalizePathKey } from './output-gallery'
 
 const props = defineProps<{
   globalMode: boolean
@@ -40,13 +42,8 @@ const emit = defineEmits<{
 
 const collapsedNodes = ref(new Set<string>())
 
-interface TreeRow extends GalleryRpcFolderSummary {
-  depth: number
-  parentRel: string
-}
-
-const visibleTreeRows = computed<TreeRow[]>(() => {
-  const rows: TreeRow[] = []
+const visibleTreeRows = computed<SidebarTreeRow[]>(() => {
+  const rows: SidebarTreeRow[] = []
   for (const folder of props.treeFolders) {
     const segments = folder.rel_path.split('/').filter(Boolean)
     const depth = Math.max(0, segments.length - 1)
@@ -59,11 +56,7 @@ const visibleTreeRows = computed<TreeRow[]>(() => {
       }
     }
     if (!hidden) {
-      rows.push({
-        ...folder,
-        depth,
-        parentRel: segments.slice(0, -1).join('/')
-      })
+      rows.push({ ...folder, depth })
     }
   }
   return rows
@@ -74,14 +67,6 @@ function toggleTreeNode(relPath: string) {
   if (next.has(relPath)) next.delete(relPath)
   else next.add(relPath)
   collapsedNodes.value = next
-}
-
-const tagDotClass: Record<GalleryRpcTag['color'], string> = {
-  neutral: 'bg-text-muted',
-  info: 'bg-accent',
-  success: 'bg-success-dot',
-  warning: 'bg-warning-dot',
-  danger: 'bg-danger-dot'
 }
 
 const appRoots = computed(() => props.roots.filter((r) => r.kind !== 'custom'))
@@ -116,7 +101,7 @@ function isFolderCurrent(path: string): boolean {
 
 <template>
   <aside
-    aria-label="图库导航"
+    aria-label="资产库导航"
     class="gallery-sidebar flex h-full w-[14.25rem] shrink-0 flex-col gap-4 overflow-y-auto border-r border-border-light bg-surface-nav p-3"
   >
     <!-- 快捷视图 -->
@@ -141,7 +126,7 @@ function isFolderCurrent(path: string): boolean {
               : 'text-text-secondary'
           "
         />
-        <span class="min-w-0 flex-1 truncate">全部输出</span>
+        <span class="min-w-0 flex-1 truncate">全部资产</span>
         <span v-if="totalCount > 0" class="text-xs tabular-nums text-text-muted">{{
           totalCount
         }}</span>
@@ -155,11 +140,10 @@ function isFolderCurrent(path: string): boolean {
         :disabled="busy"
         @click="emit('toggleFavoriteView')"
       >
-        <KanoIcon
-          name="i-lucide-star"
-          size="sm"
-          class="shrink-0"
-          :class="favoriteOnly ? 'text-warning' : 'text-text-secondary'"
+        <FavoriteStarIcon
+          :filled="favoriteOnly"
+          size-class="size-4 shrink-0"
+          :class="favoriteOnly ? 'text-amber-500 dark:text-amber-400' : 'text-text-secondary'"
         />
         <span class="min-w-0 flex-1 truncate">我的收藏</span>
         <span v-if="favoriteCount > 0" class="text-xs tabular-nums text-text-muted">{{
@@ -219,62 +203,20 @@ function isFolderCurrent(path: string): boolean {
         </button>
 
         <!-- 当前激活根目录的子目录树 -->
-        <ul
+        <GalleryFolderTree
           v-if="isRootExpanded(item.path) && visibleTreeRows.length"
-          class="space-y-0.5 pl-2"
-          aria-label="子目录树"
-        >
-          <li v-for="folder in visibleTreeRows" :key="folder.path">
-            <div
-              class="flex items-center gap-0.5"
-              :style="{ paddingLeft: `${Math.min(folder.depth, 4) * 12}px` }"
-            >
-              <button
-                v-if="folder.has_children"
-                type="button"
-                class="kano-icon-button grid size-5 shrink-0 place-items-center rounded text-text-muted hover:text-text-base"
-                :aria-label="
-                  (collapsedNodes.has(folder.rel_path) ? '展开 ' : '折叠 ') + folder.name
-                "
-                @click="toggleTreeNode(folder.rel_path)"
-              >
-                <span
-                  class="i-lucide-chevron-right size-3.5 transition-transform"
-                  :class="!collapsedNodes.has(folder.rel_path) && 'rotate-90'"
-                  aria-hidden="true"
-                />
-              </button>
-              <span v-else class="w-5 shrink-0" aria-hidden="true" />
-              <button
-                type="button"
-                class="kano-nav-item flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs"
-                :class="isFolderCurrent(folder.path) ? 'font-medium' : ''"
-                :title="folder.path"
-                :aria-current="isFolderCurrent(folder.path) ? 'page' : undefined"
-                :disabled="busy"
-                @click="emit('selectFolder', folder.path)"
-              >
-                <KanoIcon
-                  name="i-lucide-folder"
-                  size="xs"
-                  class="shrink-0"
-                  :class="isFolderCurrent(folder.path) ? 'text-text-base' : 'text-text-muted'"
-                />
-                <span class="min-w-0 flex-1 truncate">{{ folder.name }}</span>
-                <span
-                  v-if="folder.recursive_count > 0"
-                  class="shrink-0 text-[11px] tabular-nums text-text-muted"
-                >
-                  {{ folder.recursive_count }}
-                </span>
-              </button>
-            </div>
-          </li>
-        </ul>
+          :rows="visibleTreeRows"
+          :collapsed="collapsedNodes"
+          :is-current="isFolderCurrent"
+          :busy="busy"
+          label="子目录树"
+          @toggle="toggleTreeNode"
+          @select="emit('selectFolder', $event)"
+        />
       </div>
     </section>
 
-    <!-- 自定义本地/远端目录 (IIB Extra Paths) -->
+    <!-- 自定义本地/远端目录 -->
     <section v-if="rpcAvailable" class="space-y-0.5" aria-label="自定义目录">
       <div class="flex items-center justify-between px-2 pb-1">
         <p class="text-xs font-semibold text-text-secondary">自定义目录</p>
@@ -289,94 +231,48 @@ function isFolderCurrent(path: string): boolean {
           @click="emit('addCustomRoot')"
         />
       </div>
-      <div
-        v-for="item in customRoots"
-        :key="item.path"
-        class="group relative flex items-center gap-1"
-      >
-        <button
-          type="button"
-          class="kano-nav-item flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px]"
-          :class="isRootCurrent(item.path) ? 'font-medium' : ''"
-          :title="item.path"
-          :aria-current="isRootCurrent(item.path) ? 'page' : undefined"
-          :disabled="busy"
-          @click="emit('selectRoot', item.path)"
-        >
-          <KanoIcon
-            name="i-lucide-folder-heart"
-            size="sm"
-            class="shrink-0"
-            :class="isRootCurrent(item.path) ? 'text-text-base' : 'text-text-secondary'"
+      <div v-for="item in customRoots" :key="item.path" class="space-y-0.5">
+        <div class="group relative flex items-center gap-1">
+          <button
+            type="button"
+            class="kano-nav-item flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px]"
+            :class="isRootCurrent(item.path) ? 'font-medium' : ''"
+            :title="item.path"
+            :aria-current="isRootCurrent(item.path) ? 'page' : undefined"
+            :disabled="busy"
+            @click="emit('selectRoot', item.path)"
+          >
+            <KanoIcon
+              name="i-lucide-folder-heart"
+              size="sm"
+              class="shrink-0"
+              :class="isRootCurrent(item.path) ? 'text-text-base' : 'text-text-secondary'"
+            />
+            <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+          </button>
+          <Button
+            icon="i-lucide-x"
+            text
+            size="small"
+            severity="secondary"
+            class="kano-row-actions shrink-0"
+            :aria-label="'移除自定义目录 ' + item.label"
+            title="从列表移除（不删除磁盘文件）"
+            :disabled="busy"
+            @click="emit('removeCustomRoot', item.path)"
           />
-          <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
-        </button>
-        <Button
-          icon="i-lucide-x"
-          text
-          size="small"
-          severity="secondary"
-          class="kano-row-actions shrink-0"
-          :aria-label="'移除自定义目录 ' + item.label"
-          title="从列表移除（不删除磁盘文件）"
-          :disabled="busy"
-          @click="emit('removeCustomRoot', item.path)"
+        </div>
+        <GalleryFolderTree
+          v-if="isRootExpanded(item.path) && visibleTreeRows.length"
+          :rows="visibleTreeRows"
+          :collapsed="collapsedNodes"
+          :is-current="isFolderCurrent"
+          :busy="busy"
+          label="自定义目录子文件夹"
+          @toggle="toggleTreeNode"
+          @select="emit('selectFolder', $event)"
         />
       </div>
-      <ul
-        v-if="
-          !allRootsSelected &&
-          customRoots.some((r) => samePath(r.path, activeRoot)) &&
-          visibleTreeRows.length
-        "
-        class="space-y-0.5 pl-2"
-        aria-label="自定义目录子文件夹"
-      >
-        <li v-for="folder in visibleTreeRows" :key="folder.path">
-          <div
-            class="flex items-center gap-0.5"
-            :style="{ paddingLeft: `${Math.min(folder.depth, 4) * 12}px` }"
-          >
-            <button
-              v-if="folder.has_children"
-              type="button"
-              class="kano-icon-button grid size-5 shrink-0 place-items-center rounded text-text-muted hover:text-text-base"
-              :aria-label="(collapsedNodes.has(folder.rel_path) ? '展开 ' : '折叠 ') + folder.name"
-              @click="toggleTreeNode(folder.rel_path)"
-            >
-              <span
-                class="i-lucide-chevron-right size-3.5 transition-transform"
-                :class="!collapsedNodes.has(folder.rel_path) && 'rotate-90'"
-                aria-hidden="true"
-              />
-            </button>
-            <span v-else class="w-5 shrink-0" aria-hidden="true" />
-            <button
-              type="button"
-              class="kano-nav-item flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs"
-              :class="isFolderCurrent(folder.path) ? 'font-medium' : ''"
-              :title="folder.path"
-              :aria-current="isFolderCurrent(folder.path) ? 'page' : undefined"
-              :disabled="busy"
-              @click="emit('selectFolder', folder.path)"
-            >
-              <KanoIcon
-                name="i-lucide-folder"
-                size="xs"
-                class="shrink-0"
-                :class="isFolderCurrent(folder.path) ? 'text-text-base' : 'text-text-muted'"
-              />
-              <span class="min-w-0 flex-1 truncate">{{ folder.name }}</span>
-              <span
-                v-if="folder.recursive_count > 0"
-                class="shrink-0 text-[11px] tabular-nums text-text-muted"
-              >
-                {{ folder.recursive_count }}
-              </span>
-            </button>
-          </div>
-        </li>
-      </ul>
     </section>
 
     <!-- 自定义标签 (IIB Custom Tags) -->
@@ -405,7 +301,7 @@ function isFolderCurrent(path: string): boolean {
         >
           <span
             class="size-2 shrink-0 rounded-full"
-            :class="tagDotClass[tag.color] ?? tagDotClass.neutral"
+            :class="TAG_DOT_CLASS[tag.color] ?? TAG_DOT_CLASS.neutral"
             aria-hidden="true"
           />
           <span class="min-w-0 flex-1 truncate">{{ tag.name }}</span>

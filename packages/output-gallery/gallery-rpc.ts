@@ -1,9 +1,11 @@
 import type {
+  GalleryAssetKind,
   GalleryFacetCount,
   GalleryFacetsResult,
   GalleryFileDetail,
   GalleryFileItem,
   GalleryFolderSummary,
+  GalleryMediaMeta,
   GalleryMoveResult,
   GalleryParsedMetadata,
   GalleryQueryRequest,
@@ -18,6 +20,8 @@ import type {
 } from '@syncshio/kano-plugin-sdk'
 
 export type {
+  GalleryAssetKind as GalleryRpcAssetKind,
+  GalleryMediaMeta as GalleryRpcMediaMeta,
   GallerySampleParam as GalleryRpcSampleParam,
   GallerySampleGroup as GalleryRpcSampleGroup,
   GalleryParsedMetadata as GalleryRpcParsedMetadata,
@@ -115,4 +119,11 @@ export function galleryMoveFiles(
 
 export function galleryTrashFiles(api: PluginApi, paths: string[]) {
   return api.gallery.trashFiles(paths)
+}
+
+export function gallerySaveThumbnail(api: PluginApi, path: string, dataBase64: string) {
+  if (typeof api.gallery.saveThumbnail !== 'function') {
+    return Promise.resolve({ ok: false })
+  }
+  return api.gallery.saveThumbnail(path, dataBase64)
 }

@@ -8,6 +8,7 @@ import type {
 } from '@syncshio/kano-plugin-sdk'
 import { Button } from '@syncshio/kano-plugin-sdk/host'
 import { loadRecentCreations, sameRecentCreations, type RecentCreation } from './recent-creations'
+import { assetKindIcon, assetKindLabel, fileExtensionBadge, formatDuration } from './output-gallery'
 
 const props = defineProps<{
   api: PluginApi
@@ -17,6 +18,7 @@ const props = defineProps<{
 }>()
 
 const recentCreations = ref<RecentCreation[]>([])
+const failedThumbs = ref(new Set<string>())
 const hiding = ref(false)
 let recentSeq = 0
 let lastRefreshAt = 0
@@ -63,6 +65,7 @@ async function refresh() {
     onUpdate: (items) => {
       if (!sameRecentCreations(recentCreations.value, items)) {
         recentCreations.value = items
+        failedThumbs.value = new Set()
       }
     }
   })
@@ -101,6 +104,12 @@ onBeforeUnmount(() => {
   }
 })
 
+function markThumbFailed(path: string) {
+  const next = new Set(failedThumbs.value)
+  next.add(path)
+  failedThumbs.value = next
+}
+
 function openCreation(item: RecentCreation) {
   void props
     .onOpenFile({
@@ -110,13 +119,13 @@ function openCreation(item: RecentCreation) {
       rootPath: item.rootPath
     })
     .catch((reason) => {
-      props.api.ui?.toast?.exception('无法打开输出图库', reason)
+      props.api.ui?.toast?.exception('无法打开资产库', reason)
     })
 }
 
 function openLibrary() {
   void props.api.ui?.openPage?.('library').catch((reason) => {
-    props.api.ui?.toast?.exception('无法打开图库', reason)
+    props.api.ui?.toast?.exception('无法打开资产库', reason)
   })
 }
 
@@ -125,7 +134,7 @@ async function hideSection() {
   hiding.value = true
   try {
     await props.api.settings.set('showRecentOnHome', false)
-    props.api.ui?.toast?.info('已隐藏主页最近创作', '可在插件中心 → 输出图库设置中重新开启', {
+    props.api.ui?.toast?.info('已隐藏主页最近创作', '可在插件中心 → 资产库设置中重新开启', {
       action: {
         label: '撤销',
         onClick: () => props.api.settings.set('showRecentOnHome', true)
@@ -149,8 +158,8 @@ async function hideSection() {
           size="small"
           text
           severity="secondary"
-          label="全部图库"
-          icon="i-lucide-images"
+          label="资产库"
+          icon="i-lucide-boxes"
           @click="openLibrary"
         />
         <Button
@@ -160,7 +169,7 @@ async function hideSection() {
           severity="secondary"
           icon="i-lucide-eye-off"
           aria-label="在主页隐藏最近创作"
-          title="在主页隐藏最近创作（可在输出图库插件设置中重新开启）"
+          title="在主页隐藏最近创作（可在资产库插件设置中重新开启）"
           :disabled="hiding"
           @click="hideSection"
         />
@@ -176,11 +185,31 @@ async function hideSection() {
         @click="openCreation(item)"
       >
         <img
+          v-if="item.thumbUrl && !failedThumbs.has(item.path)"
           :src="item.thumbUrl"
           :alt="item.name"
           loading="lazy"
           class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+          @error="markThumbFailed(item.path)"
         />
+        <span
+          v-else
+          class="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center text-text-muted"
+        >
+          <span :class="assetKindIcon(item.kind)" class="size-7" aria-hidden="true" />
+          <span class="max-w-full truncate text-[11px] font-medium text-text-secondary">
+            {{ fileExtensionBadge(item.name) || assetKindLabel(item.kind) }}
+          </span>
+        </span>
+        <span
+          v-if="
+            item.kind !== 'image' &&
+            (item.durationMs || (item.thumbUrl && !failedThumbs.has(item.path)))
+          "
+          class="pointer-events-none absolute left-1.5 top-1.5 rounded-md bg-zinc-950/75 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white"
+        >
+          {{ item.durationMs ? formatDuration(item.durationMs) : assetKindLabel(item.kind) }}
+        </span>
         <span
           class="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/65 to-transparent px-2 pb-1.5 pt-4 text-[11px] text-white opacity-0 transition-opacity group-hover:opacity-100"
         >

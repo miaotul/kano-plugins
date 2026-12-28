@@ -38,8 +38,8 @@ export function createGalleryAppConnector(
         return () => h(page, { key: props.app.id, source: source.value, instanceId: props.app.id })
       }
     })
-    const label = '输出图库'
-    const icon = 'i-lucide-image'
+    const label = '资产库'
+    const icon = 'i-lucide-boxes'
     contributions.push(
       api.contribute.tab({ id: 'outputs', label, icon, order: 46, component, keepAlive: true })
     )

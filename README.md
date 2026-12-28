@@ -39,5 +39,8 @@ Kano 官方开源插件合集（Monorepo），全部基于公开的 [`@syncshio/
 npm run check      # 校验全部插件 plugin.json 与 package.json
 npm run build      # 构建全部官方插件至各自 dist/
 npm run typecheck  # TypeScript + Vue SFC 类型检查
+npm run typecheck:standalone  # 仅使用本仓库安装的 SDK 和依赖检查类型
 npm test           # 运行全部插件单元测试（基于 @syncshio/kano-plugin-sdk/testing）
 ```
+
+联调尚未发布的 SDK 时，先在相邻的 `kano-plugin-sdk/` 执行 `npm pack`，在本仓库执行 `npm cache add ../kano-plugin-sdk/syncshio-kano-plugin-sdk-1.5.4.tgz`，再执行 `npm ci --prefer-offline` 和 `npm run typecheck:standalone`。本地包的版本和完整性校验值应与锁文件一致。
