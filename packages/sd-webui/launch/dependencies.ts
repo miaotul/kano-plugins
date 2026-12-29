@@ -1,5 +1,6 @@
 import type { LaunchFacts, PythonDependencySpec } from '@syncshio/kano-plugin-sdk'
 import { getRuntimePackageVersion } from '@syncshio/kano-plugin-sdk/host'
+import { isForgeNeoFork } from '../types'
 
 const DEFAULT_OPENAI_CLIP_ARCHIVE_PATH =
   '/openai/CLIP/archive/d50d76daa670286dd6cacf3bcd80b5e4823fc8e1.zip'
@@ -65,7 +66,7 @@ export function hasInstalledClipPackage(runtime: LaunchFacts['runtime']): boolea
 
 export function shouldManageSdWebuiClip(facts: LaunchFacts): boolean {
   if (facts.params.skipInstall === true) return false
-  if (facts.repo?.forkId === 'vladmandic') return false
+  if (facts.repo?.forkId === 'vladmandic' || isForgeNeoFork(facts.repo?.forkId)) return false
   return true
 }
 

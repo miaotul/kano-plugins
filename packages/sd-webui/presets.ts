@@ -34,7 +34,9 @@ export const LAUNCH_PRESETS: LaunchPreset[] = [
       vramOptimization: VramOptimization.MediumSdxl,
       xattnOptimization: XAttnOptimization.ScaledDotProduct
     },
-    available: { minCommit: '016554e43740e0b7ded75e89255de81270de9d6c' }
+    available: {
+      or: [{ forks: ['forge-neo'] }, { minCommit: '016554e43740e0b7ded75e89255de81270de9d6c' }]
+    }
   },
   {
     id: 'api-only',

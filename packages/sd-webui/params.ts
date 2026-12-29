@@ -83,7 +83,9 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
         value: VramOptimization.MediumSdxl,
         label: 'SDXL 中等优化 (8GB+)',
         description: '适用于 8GB 显存生成 SDXL',
-        available: { minCommit: '016554e43740e0b7ded75e89255de81270de9d6c' }
+        available: {
+          or: [{ forks: ['forge-neo'] }, { minCommit: '016554e43740e0b7ded75e89255de81270de9d6c' }]
+        }
       },
       {
         value: VramOptimization.Medium,
@@ -118,28 +120,38 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
       {
         value: XAttnOptimization.AutoXformers,
         label: '自动 (xformers)',
-        available: { minCommit: 'dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb' }
+        available: {
+          or: [{ forks: ['forge-neo'] }, { minCommit: 'dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb' }]
+        }
       },
       {
         value: XAttnOptimization.ForceXformers,
         label: '强制 xformers',
         audience: 'advanced',
-        available: { minCommit: '3061cdb7b610d4ba7f1ea695d9d6364b591e5bc7' }
+        available: {
+          or: [{ forks: ['forge-neo'] }, { minCommit: '3061cdb7b610d4ba7f1ea695d9d6364b591e5bc7' }]
+        }
       },
       {
         value: XAttnOptimization.XformersFlashAttention,
         label: 'xformers + Flash Attention',
-        available: { minCommit: '3262e825cc542ff634e6ba2e3a162eafdc6c1bba' }
+        available: {
+          or: [{ forks: ['forge-neo'] }, { minCommit: '3262e825cc542ff634e6ba2e3a162eafdc6c1bba' }]
+        }
       },
       {
         value: XAttnOptimization.ScaledDotProduct,
         label: 'Scaled Dot Product',
-        available: { minCommit: 'fec0a895119a124a295e3dad5205de5766031dc7' }
+        available: {
+          or: [{ forks: ['forge-neo'] }, { minCommit: 'fec0a895119a124a295e3dad5205de5766031dc7' }]
+        }
       },
       {
         value: XAttnOptimization.ScaledDotProductNoMem,
         label: 'SDP (无内存优化)',
-        available: { minCommit: '37acba263389e22bc46cfffc80b2ca8b76a85287' }
+        available: {
+          or: [{ forks: ['forge-neo'] }, { minCommit: '37acba263389e22bc46cfffc80b2ca8b76a85287' }]
+        }
       },
       {
         value: XAttnOptimization.SubQuad,
@@ -152,7 +164,9 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
       { value: XAttnOptimization.ForceV1, label: 'V1 旧版分割', audience: 'expert' },
       { value: XAttnOptimization.Disable, label: '禁用优化', audience: 'expert' }
     ],
-    default: XAttnOptimization.AutoXformers
+    default: XAttnOptimization.AutoXformers,
+    defaultFn: (ctx) =>
+      ctx.repo?.forkId === 'forge-neo' ? XAttnOptimization.Auto : XAttnOptimization.AutoXformers
   },
 
   {
@@ -164,7 +178,8 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     order: 3,
     audience: 'advanced',
     default: false,
-    defaultFn: (ctx) => ctx.useCPU || !ctx.supportsHalfPrecision,
+    defaultFn: (ctx) =>
+      ctx.repo?.forkId === 'forge-neo' ? false : ctx.useCPU || !ctx.supportsHalfPrecision,
     cli: '--no-half',
     warning: '启用后会显著增加显存使用'
   },
@@ -178,7 +193,7 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     order: 4,
     audience: 'advanced',
     default: false,
-    defaultFn: (ctx) => !ctx.supportsHalfPrecision,
+    defaultFn: (ctx) => (ctx.repo?.forkId === 'forge-neo' ? false : !ctx.supportsHalfPrecision),
     cli: '--no-half-vae'
   },
 
@@ -190,9 +205,12 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     group: 'performance',
     order: 5,
     audience: 'advanced',
-    available: { minCommit: '84d9ce30cb427759547bc7876ed80ab91787d175' },
+    available: {
+      or: [{ forks: ['forge-neo'] }, { minCommit: '84d9ce30cb427759547bc7876ed80ab91787d175' }]
+    },
     default: false,
-    defaultFn: (ctx) => ctx.selection?.backend === 'directml',
+    defaultFn: (ctx) =>
+      ctx.repo?.forkId === 'forge-neo' ? false : ctx.selection?.backend === 'directml',
     cli: '--upcast-sampling'
   },
 
@@ -204,7 +222,7 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     group: 'performance',
     order: 6,
     audience: 'advanced',
-    available: { backend: ['cuda'] },
+    available: { and: [{ backend: ['cuda'] }, { not: { forks: ['forge-neo'] } }] },
     default: false,
     cli: '--opt-channelslast'
   },
@@ -216,7 +234,12 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     group: 'performance',
     order: 7,
     audience: 'expert',
-    available: { minCommit: 'c361b89026442f3412162657f330d500b803e052' },
+    available: {
+      and: [
+        { minCommit: 'c361b89026442f3412162657f330d500b803e052' },
+        { not: { forks: ['forge-neo'] } }
+      ]
+    },
     default: false,
     cli: '--disable-nan-check'
   },
@@ -237,7 +260,7 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     },
     available: {
       and: [
-        { not: { forks: ['vladmandic'] } },
+        { not: { forks: ['vladmandic', 'forge-neo'] } },
         { maxCommit: 'd02c4da483a656331f641224fe5da5f694580066' }
       ]
     },
@@ -460,6 +483,7 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     group: 'security',
     order: 4,
     audience: 'expert',
+    available: { not: { forks: ['forge-neo'] } },
     default: false,
     cli: '--disable-safe-unpickle',
     warning: '可能加载恶意模型，请确保模型来源可信'
@@ -473,6 +497,7 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     group: 'security',
     order: 5,
     audience: 'expert',
+    available: { not: { forks: ['forge-neo'] } },
     default: false,
     cli: '--allow-code',
     warning: '严重安全风险，不建议启用'
@@ -499,7 +524,9 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     group: 'advanced',
     order: 2,
     audience: 'advanced',
-    available: { minCommit: '81823407d9b3c3daf2f9de59e0d75ef9a257f902' },
+    available: {
+      or: [{ forks: ['forge-neo'] }, { minCommit: '81823407d9b3c3daf2f9de59e0d75ef9a257f902' }]
+    },
     default: false,
     cli: '--no-hashing'
   },
@@ -514,7 +541,8 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     available: {
       and: [
         { minCommit: '63b824376c49013880ff44c260ea426e2899511e' },
-        { maxCommit: '43a0912a07376fd045095de0fea54de098b113ef' }
+        { maxCommit: '43a0912a07376fd045095de0fea54de098b113ef' },
+        { not: { forks: ['forge-neo'] } }
       ]
     },
     default: false,
@@ -528,8 +556,11 @@ export const PARAM_DEFINITIONS: ParamDefinition[] = [
     group: 'advanced',
     order: 4,
     audience: 'expert',
-    available: { minCommit: 'af2db25c84c9a226ab34959e868fc18740418b4b' },
-    default: false
+    available: {
+      or: [{ forks: ['forge-neo'] }, { minCommit: 'af2db25c84c9a226ab34959e868fc18740418b4b' }]
+    },
+    default: false,
+    cli: '--no-gradio-queue'
   },
 
   {

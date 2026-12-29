@@ -12,7 +12,7 @@ export const modelProvider: ModelProvider = {
       label: 'Checkpoints',
       icon: 'i-lucide-box',
       paths: ['models/Stable-diffusion'],
-      extensions: ['.safetensors', '.ckpt', '.pt']
+      extensions: ['.safetensors', '.ckpt', '.pt', '.gguf']
     },
     {
       id: 'lora',
@@ -35,8 +35,15 @@ export const modelProvider: ModelProvider = {
       marketTypes: ['embedding'],
       label: 'Embeddings',
       icon: 'i-lucide-text',
-      paths: ['embeddings'],
+      paths: ['embeddings', 'models/embeddings'],
       extensions: ['.safetensors', '.pt', '.bin']
+    },
+    {
+      id: 'text_encoder',
+      label: '文本编码器',
+      icon: 'i-lucide-type',
+      paths: ['models/text_encoder'],
+      extensions: ['.safetensors', '.pt', '.bin', '.gguf']
     },
     {
       id: 'controlnet',
@@ -52,7 +59,7 @@ export const modelProvider: ModelProvider = {
       label: 'Upscalers',
       icon: 'i-lucide-maximize-2',
       paths: ['models/ESRGAN', 'models/RealESRGAN', 'models/SwinIR'],
-      extensions: ['.pth', '.pt']
+      extensions: ['.pth', '.pt', '.safetensors']
     },
     {
       id: 'hypernetwork',

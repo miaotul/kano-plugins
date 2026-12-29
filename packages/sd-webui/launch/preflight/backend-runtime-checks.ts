@@ -11,7 +11,7 @@ import type { PythonProbeResult } from '@syncshio/kano-plugin-sdk'
 
 import { getRuntimePackageVersion } from '@syncshio/kano-plugin-sdk/host'
 
-import { CudaAllocatorBackend, XAttnOptimization } from '../../types'
+import { CudaAllocatorBackend, isForgeNeoFork, XAttnOptimization } from '../../types'
 import {
   applyLaunchParamAction,
   openPythonSettingsAction,
@@ -284,6 +284,19 @@ function checkHipRuntime(
 }
 
 function checkDirectmlRuntime(facts: LaunchFacts, probes: RuntimeProbes): LaunchCheckResult[] {
+  if (isForgeNeoFork(facts.repo?.forkId)) {
+    return [
+      createLaunchCheck(
+        'sd-webui-forge-neo-directml-unsupported',
+        'runtime',
+        false,
+        'error',
+        'Forge Neo 已移除 DirectML 支持，无法使用 DirectML 后端启动',
+        '请切换到 CUDA、ROCm/HIP 或 CPU 后端',
+        [switchToCpuBackendAction()]
+      )
+    ]
+  }
   const runtimeKnown = facts.runtime.status === 'collected'
   const torchProbeDetails = getProbeDetails(probes['torch-runtime'])
   const torchSupportsDirectML =
