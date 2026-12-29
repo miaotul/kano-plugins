@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   market: vi.fn(),
   list: vi.fn(),
   exists: vi.fn(),
+  httpGet: vi.fn(),
   get: vi.fn(),
   post: vi.fn(),
   start: vi.fn(),
@@ -35,7 +36,7 @@ const app = {
 }
 const api = {
   fs: { exists: mocks.exists },
-  http: { getJson: mocks.get, postJson: mocks.post },
+  http: { get: mocks.httpGet, getJson: mocks.get, postJson: mocks.post },
   extensions: { defaultScan: vi.fn(), toggle: vi.fn() },
   models: { list: mocks.list, openMarket: mocks.market },
   downloads: { enqueue: mocks.queue },
@@ -128,7 +129,10 @@ it('ignores an obsolete model scan and reports errors without offering downloads
   expect(root.content).not.toContain('加入下载')
 })
 it('opens node parameters from the canvas and hands a successfully saved workflow to WebUI', async () => {
-  mocks.get.mockResolvedValue({ LoraLoader: {}, VAELoader: {} })
+  mocks.httpGet.mockImplementation(async (url: string) => {
+    const type = decodeURIComponent(url.split('/object_info/')[1] ?? '')
+    return { status_code: 200, headers: {}, body: JSON.stringify({ [type]: {} }) }
+  })
   const close = vi.fn()
   const root = mount(WorkflowPreview, { api, workflow, initialAppId: app.id, onClose: close })
   expect(button(root, '放大')).toBeDefined()
@@ -150,7 +154,12 @@ it('opens node parameters from the canvas and hands a successfully saved workflo
   expect(
     root.find((n) => n.props.tabindex === '-1' && n.content.includes('VAELoader'))
   ).toBeDefined()
-  expect(mocks.get).toHaveBeenCalledWith('http://server:8188/object_info')
+  expect(mocks.httpGet).toHaveBeenCalledWith('http://server:8188/object_info/LoraLoader', {
+    headers: { Accept: 'application/json' }
+  })
+  expect(mocks.httpGet).toHaveBeenCalledWith('http://server:8188/object_info/VAELoader', {
+    headers: { Accept: 'application/json' }
+  })
   expect(button(root, '保存工作流并打开 WebUI').props.severity).toBeUndefined()
   expect(button(root, '重启 ComfyUI').props.severity).toBe('secondary')
   await click(button(root, '重启 ComfyUI'))
@@ -333,7 +342,10 @@ it('imports a dropped workflow to the open folder without replacing existing JSO
 })
 
 it('navigates between upstream and downstream neighbor nodes inside the parameter inspector', async () => {
-  mocks.get.mockResolvedValue({ CheckpointLoaderSimple: {}, KSampler: {}, SaveImage: {} })
+  mocks.httpGet.mockImplementation(async (url: string) => {
+    const type = decodeURIComponent(url.split('/object_info/')[1] ?? '')
+    return { status_code: 200, headers: {}, body: JSON.stringify({ [type]: {} }) }
+  })
   const chain = parseWorkflow({
     nodes: [
       {
@@ -364,4 +376,84 @@ it('navigates between upstream and downstream neighbor nodes inside the paramete
   expect(
     root.find((n) => n.props.tabindex === '-1' && n.content.includes('SaveImage'))
   ).toBeDefined()
+})
+
+it('lists missing prompt-only types without offering to locate them on the canvas', async () => {
+  const paired = parseWorkflow({
+    workflow: { nodes: [{ id: 1, type: 'KSampler' }] },
+    prompt: { '1': { class_type: 'KSampler' }, '2': { class_type: 'PromptOnly' } }
+  })
+  mocks.httpGet.mockImplementation(async (url: string) => ({
+    status_code: 200,
+    headers: {},
+    body: JSON.stringify(url.endsWith('/KSampler') ? { KSampler: {} } : {})
+  }))
+  mocks.get.mockRejectedValue(new Error('无法读取节点索引'))
+  const root = mount(WorkflowPreview, { api, workflow: paired, initialAppId: app.id })
+  await vi.waitFor(() => expect(root.content).toContain('PromptOnly'))
+  expect(root.content).not.toContain('所需节点均已加载')
+  expect(root.find((n) => n.props['aria-label'] === '在画布中定位 PromptOnly')).toBeUndefined()
+})
+
+it('offers a retry instead of looking up packages when all node requests return 500', async () => {
+  mocks.httpGet.mockResolvedValue({ status_code: 500, headers: {}, body: 'Internal Server Error' })
+  const root = mount(WorkflowPreview, { api, workflow, initialAppId: app.id, initialMode: 'run' })
+  await vi.waitFor(() => expect(root.content).toContain('未能读取节点参数定义'))
+  expect(mocks.httpGet).toHaveBeenCalledTimes(2)
+  expect(mocks.get).not.toHaveBeenCalled()
+  mocks.httpGet.mockImplementation(async (url: string) => ({
+    status_code: 200,
+    headers: {},
+    body: JSON.stringify({ [url.split('/').at(-1)!]: {} })
+  }))
+  await click(button(root, '重新读取'))
+  await vi.waitFor(() => expect(root.content).toContain('开始生成'))
+  expect(mocks.httpGet).toHaveBeenCalledTimes(4)
+})
+
+it('exposes technical error detail and allows retrying in form runner mode instead of spinning forever', async () => {
+  const rpcErr = Object.assign(
+    new Error('执行端未能完成网络请求。请检查目标地址、代理和网络连接。'),
+    {
+      code: -32018,
+      detail: 'response too large: response exceeds 16777216 byte limit'
+    }
+  )
+  mocks.httpGet.mockRejectedValueOnce(rpcErr)
+  const simpleFlow = parseWorkflow({
+    prompt: {
+      '1': { class_type: 'KSampler', inputs: { seed: 42, steps: 20 } }
+    }
+  })
+  const root = mount(WorkflowPreview, {
+    api,
+    workflow: simpleFlow,
+    initialAppId: app.id,
+    initialMode: 'run'
+  })
+  await vi.waitFor(() => expect(root.content).toContain('未能读取节点参数定义'))
+  expect(root.content).toContain('执行端未能完成网络请求')
+  expect(button(root, '技术信息').props['aria-expanded']).toBe(false)
+  await click(button(root, '技术信息'))
+  expect(button(root, '技术信息').props['aria-expanded']).toBe(true)
+  expect(root.content).toContain('response too large: response exceeds 16777216 byte limit')
+  expect(root.content).not.toContain('正在读取节点参数定义')
+
+  mocks.httpGet.mockResolvedValueOnce({
+    status_code: 200,
+    headers: {},
+    body: JSON.stringify({
+      KSampler: {
+        input: {
+          required: {
+            seed: ['INT', { default: 0 }],
+            steps: ['INT', { default: 20 }]
+          }
+        }
+      }
+    })
+  })
+  await click(button(root, '重新读取'))
+  await vi.waitFor(() => expect(root.content).not.toContain('未能读取节点参数定义'))
+  expect(root.content).not.toContain('response too large')
 })

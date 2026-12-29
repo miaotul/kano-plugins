@@ -60,6 +60,22 @@ it('uses the local Manager index and package state while offline', async () => {
   })
 })
 
+it('checks prompt-only node types against the local index without losing UI package hints', () => {
+  const flow = parseWorkflow({
+    workflow: { nodes: [{ id: 1, type: 'Shared', properties: { cnr_id: 'my-pack' } }] },
+    prompt: { '1': { class_type: 'Shared' }, '2': { class_type: 'PromptOnly' } }
+  })
+  const index = { 'https://github.com/owner/missing': [['PromptOnly'], {}] }
+  expect(inspectLocalNodes(flow, [], index)).toEqual({
+    installed: 0,
+    unknown: 0,
+    issues: [
+      { type: 'Shared', reason: '未找到对应的节点包目录' },
+      { type: 'PromptOnly', reason: '未找到对应的节点包目录' }
+    ]
+  })
+})
+
 it('reads saved workflow folders on the execution server and honors user directory overrides', async () => {
   expect(workflowDirectory(app)).toBe('/data/user/default/workflows')
   expect(workflowDirectory({ ...app, params: { userDirectory: 'profiles' } })).toBe(

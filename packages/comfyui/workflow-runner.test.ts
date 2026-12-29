@@ -160,11 +160,25 @@ describe('ComfyUI workflow-to-prompt compilation and runner', () => {
       workflow: { nodes: [{ id: 1, type: 'UnknownCustomNode' }] },
       prompt: { '1': { class_type: 'CLIPTextEncode', inputs: { text: 'hello' } } }
     })
-    const compiled = compileWorkflowToPrompt(wrapped, {})
+    const compiled = compileWorkflowToPrompt(wrapped, objectInfo)
     expect(compiled.source).toBe('native-prompt')
+    expect(compiled.unsupportedNodes).toEqual([])
     expect(compiled.prompt).toEqual({
       '1': { class_type: 'CLIPTextEncode', inputs: { text: 'hello' } }
     })
+  })
+
+  it('flags missing execution nodes in native and paired prompts before submission', () => {
+    const prompt = {
+      '1': { class_type: 'KSampler', inputs: {} },
+      '2': { class_type: 'PromptOnly', inputs: {} }
+    }
+    const workflow = { nodes: [{ id: 1, type: 'KSampler' }] }
+    for (const raw of [{ prompt }, { workflow, prompt }]) {
+      const compiled = compileWorkflowToPrompt(parseWorkflow(raw), objectInfo)
+      expect(compiled.unsupportedNodes).toMatchObject([{ id: '2', type: 'PromptOnly' }])
+      expect(compiled.prompt).toBeUndefined()
+    }
   })
 
   it('extracts grouped editable fields and applies overrides + seed increment/randomize', () => {

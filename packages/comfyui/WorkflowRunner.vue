@@ -47,10 +47,13 @@ const props = defineProps<{
   app?: AppInstance
   workflow: Workflow
   objectInfo?: ComfyObjectInfoMap
+  loading?: boolean
+  loadError?: string
   workflowKey?: string
 }>()
 const emit = defineEmits<{
   launch: []
+  retry: []
   saveAndOpenWebui: []
   setCover: [fullPath: string]
   close: []
@@ -609,6 +612,13 @@ async function openOutputsTab() {
       description="启动 ComfyUI 后将自动读取模型列表和节点参数定义"
     >
       <Button label="启动 ComfyUI" icon="i-lucide-play" @click="emit('launch')" />
+    </EmptyState>
+    <EmptyState
+      v-else-if="!objectInfo && !loading && loadError"
+      icon="i-lucide-alert-circle"
+      title="未能读取节点参数定义"
+    >
+      <Button label="重新读取" icon="i-lucide-refresh-cw" @click="emit('retry')" />
     </EmptyState>
     <EmptyState v-else-if="!objectInfo" icon="i-lucide-loader-2" title="正在读取节点参数定义…" />
     <div

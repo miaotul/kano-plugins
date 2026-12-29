@@ -58,6 +58,7 @@ export interface Workflow {
 
 export const frontendNodeTypes = new Set(['Reroute', 'PrimitiveNode', 'Note', 'MarkdownNote'])
 export const MAX_WORKFLOW_SIZE = 32 * 1024 * 1024
+export const MAX_WORKFLOW_NODES = 10000
 
 export function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -67,12 +68,27 @@ function position(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
+function checkNodeCount(count: number) {
+  if (count > MAX_WORKFLOW_NODES)
+    throw new Error(`工作流超过 ${MAX_WORKFLOW_NODES} 个节点，无法预览`)
+}
+
+export function isPromptNode(
+  value: unknown
+): value is Record<string, unknown> & { class_type: string } {
+  return record(value) && typeof value.class_type === 'string' && !!value.class_type.trim()
+}
+
+function withPairedPrompt(workflow: Workflow, prompt: Record<string, unknown>): Workflow {
+  checkNodeCount(Object.values(prompt).filter(isPromptNode).length)
+  return { ...workflow, apiPrompt: prompt }
+}
+
 export function parseWorkflow(value: unknown, name = '工作流'): Workflow {
   if (!record(value)) throw new Error('文件不是 ComfyUI 工作流')
   if (record(value.workflow)) {
     const parsed = parseWorkflow(value.workflow, name)
-    if (record(value.prompt)) parsed.apiPrompt = value.prompt
-    return parsed
+    return record(value.prompt) ? withPairedPrompt(parsed, value.prompt) : parsed
   }
   const nodes: WorkflowNode[] = []
   const links: Workflow['links'] = []
@@ -157,7 +173,7 @@ export function parseWorkflow(value: unknown, name = '工作流'): Workflow {
           properties: record(node.properties) ? node.properties : {},
           widgets: Array.isArray(node.widgets_values) ? node.widgets_values : []
         })
-        if (nodes.length > 10000) throw new Error('工作流超过 10000 个节点，无法预览')
+        checkNodeCount(nodes.length)
       }
       for (const [linkIdx, link] of (Array.isArray(graph.links) ? graph.links : []).entries()) {
         if (Array.isArray(link) && link.length >= 5) {
@@ -201,7 +217,8 @@ export function parseWorkflow(value: unknown, name = '工作流'): Workflow {
   }
   const prompt = record(value.prompt) ? value.prompt : value
   for (const [id, node] of Object.entries(prompt)) {
-    if (!record(node) || typeof node.class_type !== 'string' || !node.class_type.trim()) continue
+    if (!isPromptNode(node)) continue
+    checkNodeCount(nodes.length + 1)
     const index = nodes.length
     const inputs = record(node.inputs) ? node.inputs : {}
     const inputSlots: WorkflowSlot[] = []
@@ -243,7 +260,6 @@ export function parseWorkflow(value: unknown, name = '工作流'): Workflow {
     })
   }
   if (!nodes.length) throw new Error('未找到 ComfyUI nodes 或 API prompt')
-  if (nodes.length > 10000) throw new Error('工作流超过 10000 个节点，无法预览')
   return { name, format: 'prompt', source: prompt, nodes, links, connections }
 }
 
@@ -266,8 +282,7 @@ export async function readWorkflowFile(file: File): Promise<Workflow> {
   } else if (file.name.toLowerCase().endsWith('.json')) text = await file.text()
   else throw new Error('请选择 JSON 工作流或带工作流的 PNG 图片')
   const parsed = parseWorkflowText(text, file.name)
-  if (pairedPrompt && !parsed.apiPrompt) parsed.apiPrompt = pairedPrompt
-  return parsed
+  return pairedPrompt && !parsed.apiPrompt ? withPairedPrompt(parsed, pairedPrompt) : parsed
 }
 
 export function parseWorkflowText(text: string, name: string): Workflow {

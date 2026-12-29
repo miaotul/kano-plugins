@@ -1,6 +1,6 @@
 import type { AppInstance, PluginApi } from '@syncshio/kano-plugin-sdk'
 import { resolvePath } from '@syncshio/kano-plugin-sdk/host'
-import { record, type Workflow } from './workflow'
+import { frontendNodeTypes, isPromptNode, record, type Workflow } from './workflow'
 import { workflowBasePath } from './workflow-service'
 
 export interface ComfyPromptNode {
@@ -82,7 +82,6 @@ const SAMPLER_INPUT_NAMES = new Set([
 ])
 const SIZE_INPUT_NAMES = new Set(['width', 'height', 'batch_size', 'length'])
 const PROMPT_INPUT_NAMES = new Set(['text', 'prompt', 'positive', 'negative', 'clip_l', 't5xxl'])
-const DISPLAY_ONLY_TYPES = new Set(['Note', 'MarkdownNote'])
 
 interface ParsedInputSpec {
   isWidget: boolean
@@ -204,7 +203,7 @@ function orderedInputEntries(
 function clonePromptGraph(raw: Record<string, unknown>): ComfyPromptGraph {
   const out: ComfyPromptGraph = {}
   for (const [id, node] of Object.entries(raw)) {
-    if (!record(node) || typeof node.class_type !== 'string') continue
+    if (!isPromptNode(node)) continue
     const inputs = record(node.inputs)
       ? (JSON.parse(JSON.stringify(node.inputs)) as Record<string, unknown>)
       : {}
@@ -262,25 +261,24 @@ export function compileWorkflowToPrompt(
   workflow: Workflow,
   objectInfo: ComfyObjectInfoMap
 ): CompileWorkflowResult {
-  if (workflow.format === 'prompt') {
-    return {
-      prompt: clonePromptGraph(workflow.source),
-      source: 'native-prompt',
-      warnings: [],
-      unsupportedNodes: []
+  const warnings: string[] = []
+  const unsupportedNodes: CompileWorkflowResult['unsupportedNodes'] = []
+  const nativePrompt = workflow.format === 'prompt' ? workflow.source : workflow.apiPrompt
+  if (nativePrompt) {
+    const prompt = clonePromptGraph(nativePrompt)
+    for (const [id, { class_type: type }] of Object.entries(prompt)) {
+      if (!frontendNodeTypes.has(type) && !Object.hasOwn(objectInfo, type)) {
+        unsupportedNodes.push({ id, type, reason: '当前 ComfyUI 未加载此节点类型' })
+      }
     }
-  }
-  if (workflow.apiPrompt) {
     return {
-      prompt: clonePromptGraph(workflow.apiPrompt),
       source: 'native-prompt',
-      warnings: [],
-      unsupportedNodes: []
+      prompt: unsupportedNodes.length ? undefined : prompt,
+      warnings,
+      unsupportedNodes
     }
   }
 
-  const warnings: string[] = []
-  const unsupportedNodes: CompileWorkflowResult['unsupportedNodes'] = []
   const rawNodes = Array.isArray(workflow.source.nodes) ? workflow.source.nodes.filter(record) : []
   const subgraphs =
     record(workflow.source.definitions) && Array.isArray(workflow.source.definitions.subgraphs)
@@ -343,13 +341,7 @@ export function compileWorkflowToPrompt(
     if (node.id === undefined || typeof node.type !== 'string') continue
     const id = String(node.id)
     const mode = Number(node.mode ?? 0)
-    if (
-      mode === 2 ||
-      mode === 4 ||
-      node.type === 'Reroute' ||
-      node.type === 'PrimitiveNode' ||
-      DISPLAY_ONLY_TYPES.has(node.type)
-    ) {
+    if (mode === 2 || mode === 4 || frontendNodeTypes.has(node.type)) {
       continue
     }
 

@@ -1,5 +1,11 @@
 import type { ExtensionInfo, ExtensionMarketItem } from '@syncshio/kano-plugin-sdk'
-import { frontendNodeTypes, record, type Workflow } from './workflow'
+import {
+  frontendNodeTypes,
+  isPromptNode,
+  MAX_WORKFLOW_NODES,
+  record,
+  type Workflow
+} from './workflow'
 
 export interface MissingNode {
   type: string
@@ -20,22 +26,45 @@ export function repoKey(url: string): string {
     .toLowerCase()
 }
 
+export function collectRuntimeNodes(workflow: Workflow) {
+  const types = new Map<string, { count: number; properties: Record<string, unknown>[] }>()
+  for (const { type, properties } of workflow.nodes) {
+    if (!type.trim() || frontendNodeTypes.has(type)) continue
+    const entry = types.get(type) ?? { count: 0, properties: [] }
+    entry.properties.push(properties)
+    entry.count++
+    types.set(type, entry)
+  }
+  // The paired prompt describes the same graph. Only count types absent from the canvas.
+  if (workflow.apiPrompt) {
+    for (const node of Object.values(workflow.apiPrompt)) {
+      if (!isPromptNode(node)) continue
+      const type = node.class_type
+      if (frontendNodeTypes.has(type)) continue
+      const entry = types.get(type)
+      if (entry?.properties.length) continue
+      types.set(type, { count: (entry?.count ?? 0) + 1, properties: [] })
+    }
+  }
+  if (types.size > MAX_WORKFLOW_NODES)
+    throw new Error(`工作流涉及的节点类型超过 ${MAX_WORKFLOW_NODES} 种，无法检查`)
+  return types
+}
+
 export function findMissingNodes(
   workflow: Workflow,
-  objectInfo: unknown
+  objectInfo: unknown,
+  options?: { allowEmpty?: boolean }
 ): Array<{ type: string; count: number }> {
   if (
     !record(objectInfo) ||
-    !Object.keys(objectInfo).length ||
+    (!options?.allowEmpty && !Object.keys(objectInfo).length) ||
     !Object.values(objectInfo).every(record)
   )
     throw new Error('ComfyUI 返回了无效的节点列表，无法判断缺失节点')
-  const counts = new Map<string, number>()
-  for (const node of workflow.nodes) {
-    if (!frontendNodeTypes.has(node.type) && !Object.hasOwn(objectInfo, node.type))
-      counts.set(node.type, (counts.get(node.type) ?? 0) + 1)
-  }
-  return [...counts].map(([type, count]) => ({ type, count }))
+  return [...collectRuntimeNodes(workflow)]
+    .filter(([type]) => !Object.hasOwn(objectInfo, type))
+    .map(([type, { count }]) => ({ type, count }))
 }
 
 export function resolveMissingNodes(
@@ -63,10 +92,9 @@ export function resolveMissingNodes(
       sources.set(type, items)
     }
   }
+  const types = collectRuntimeNodes(workflow)
   return missing.map((node) => {
-    const properties = workflow.nodes
-      .filter((item) => item.type === node.type)
-      .map((item) => item.properties)
+    const properties = types.get(node.type)?.properties ?? []
     const core = properties.some((item) => item.cnr_id === 'comfy-core')
     const candidates = new Map(sources.get(node.type))
     // Hints are resolved only against the catalog, never interpreted as arbitrary install URLs.

@@ -43,13 +43,14 @@ function chunk(type: string, data: Buffer) {
   length.writeUInt32BE(data.length)
   return Buffer.concat([length, Buffer.from(type), data, Buffer.alloc(4)])
 }
-function png(type: string, data: Buffer) {
+function png(type: string, data: Buffer, ...extraChunks: Buffer[]) {
   return new File(
     [
       new Uint8Array(
         Buffer.concat([
           Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
           chunk(type, data),
+          ...extraChunks,
           chunk('IEND', Buffer.alloc(0))
         ])
       )
@@ -123,6 +124,24 @@ describe('workflow file parsing', () => {
       expect((await readWorkflowFile(file)).nodes[0].type).toBe('自定义节点')
     const prompt = png('tEXt', Buffer.from('prompt\0{"1":{"class_type":"SaveImage"}}'))
     expect((await readWorkflowFile(prompt)).format).toBe('prompt')
+  })
+
+  it('applies the same 10000-node limit to standalone and paired prompts, including PNG metadata', async () => {
+    const graph = { nodes: [{ id: 1, type: 'Note' }] }
+    const prompt = Object.fromEntries(
+      Array.from({ length: 10000 }, (_, id) => [id, { class_type: 'Repeated' }])
+    )
+    prompt.metadata = { class_type: ' ' }
+    expect(parseWorkflow({ workflow: graph, prompt }).apiPrompt).toBe(prompt)
+    const oversized = { ...prompt, extra: { class_type: 'Repeated' } }
+    expect(() => parseWorkflow({ prompt: oversized })).toThrow('10000')
+    expect(() => parseWorkflow({ workflow: graph, prompt: oversized })).toThrow('10000')
+    const file = png(
+      'tEXt',
+      Buffer.from('workflow\0' + JSON.stringify(graph)),
+      chunk('tEXt', Buffer.from('prompt\0' + JSON.stringify(oversized)))
+    )
+    await expect(readWorkflowFile(file)).rejects.toThrow('10000')
   })
 
   it('rejects ordinary JSON, empty graphs, malformed metadata and truncated PNGs', async () => {
