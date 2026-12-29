@@ -229,8 +229,12 @@ export async function captureSnapshot(
   const info = new Map(repos.map((r) => [r.path.replaceAll('\\', '/'), r]))
   const repo = (path: string) => {
     const result = info.get(path.replaceAll('\\', '/'))
-    if (!result?.info?.current_commit?.hash)
-      throw new Error(`读取 Git 提交失败：${path} ${result?.error ?? ''}`)
+    if (!result?.info?.current_commit?.hash) {
+      const detail = result?.error?.trim()
+      throw new Error(
+        detail ? `读取 Git 提交失败：${path}（${detail}）` : `读取 Git 提交失败：${path}`
+      )
+    }
     return { commit: result.info.current_commit.hash, url: result.info.remote_url || '' }
   }
   const snapshot: EnvironmentSnapshot = {

@@ -226,3 +226,26 @@ it('refuses an old comparison after an interpreter or base directory change and 
     release()
   }
 })
+
+it('includes backend error detail when capturing a snapshot fails to read a git commit', async () => {
+  const api = {
+    git: {
+      batchGetRepoBasicInfo: vi.fn(async () => [
+        { path: app.path, error: 'failed to read current commit: packfile mismatch' }
+      ])
+    },
+    python: { freeze: vi.fn(async () => '') },
+    fs: { exists: vi.fn(async () => false), listDir: vi.fn(async () => []) }
+  } as unknown as PluginApi
+  await expect(captureSnapshot(api, app)).rejects.toThrow(
+    '读取 Git 提交失败：/app（failed to read current commit: packfile mismatch）'
+  )
+
+  const apiWithoutDetail = {
+    ...api,
+    git: {
+      batchGetRepoBasicInfo: vi.fn(async () => [{ path: app.path, info: { current_commit: null } }])
+    }
+  } as unknown as PluginApi
+  await expect(captureSnapshot(apiWithoutDetail, app)).rejects.toThrow(/^读取 Git 提交失败：\/app$/)
+})
