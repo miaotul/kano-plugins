@@ -9,6 +9,7 @@ import {
   selectLaunchCapability
 } from '@syncshio/kano-plugin-sdk/host'
 
+import { cudaRuntimeIssue } from '../../shared/cuda-runtime'
 import { getWebViewUrl, settingsCheck } from './configuration'
 import { MANAGED_ARGS, lines } from './params'
 import { VramMode } from './types'
@@ -37,15 +38,17 @@ function clipDiagnostic(value: string, maxLen = 160): string {
   return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen - 1)}…` : singleLine
 }
 
-function readHipDiagnostics(
-  details: Record<string, unknown> | undefined,
-  stderr?: string
-): {
+type GpuRuntimeDiagnostics = {
   unmaskedAvailable: boolean
   unmaskedDevicesText: string
   activeMaskText: string
   reason: string
-} {
+}
+
+function readGpuRuntimeDiagnostics(
+  details: Record<string, unknown> | undefined,
+  stderr?: string
+): GpuRuntimeDiagnostics {
   const unmaskedAvailable = details?.unmasked_cuda_available === true
   const rawDevices = Array.isArray(details?.unmasked_devices) ? details.unmasked_devices : []
   const unmaskedDevicesText = rawDevices
@@ -66,7 +69,7 @@ function readHipDiagnostics(
       ? (details.visible_devices_env as Record<string, unknown>)
       : undefined
   const activeMaskText = ['HIP_VISIBLE_DEVICES', 'CUDA_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES']
-    .map((key) => (typeof rawEnv?.[key] === 'string' && rawEnv[key] ? `${key}=${rawEnv[key]}` : ''))
+    .map((key) => (typeof rawEnv?.[key] === 'string' ? `${key}=${rawEnv[key] || '""'}` : ''))
     .filter(Boolean)
     .join(', ')
 
@@ -96,6 +99,69 @@ function readHipDiagnostics(
   }
 
   return { unmaskedAvailable, unmaskedDevicesText, activeMaskText, reason }
+}
+
+function buildUnmaskedDeviceCheck(
+  gpuLabel: 'AMD' | 'NVIDIA',
+  diag: GpuRuntimeDiagnostics,
+  pythonActions: LaunchCheckResult['actions']
+): LaunchCheckResult {
+  return createLaunchCheck(
+    'comfyui-backend-runtime',
+    'runtime',
+    false,
+    'error',
+    `当前设备序号限制导致 PyTorch 无法识别 ${gpuLabel} GPU${diag.activeMaskText ? `（${diag.activeMaskText}）` : ''}`,
+    `${diag.unmaskedDevicesText ? `未限制设备序号时检测到：${diag.unmaskedDevicesText}。` : ''}请移除环境变量中的设备限制，或在启动参数中将可见设备设为 all 或正确的设备序号`,
+    [
+      { id: LAUNCH_CHECK_ACTION_IDS.OpenLaunchSettings, label: '启动参数' },
+      ...(pythonActions ?? [])
+    ]
+  )
+}
+
+function buildCudaRuntimeFailureCheck(
+  facts: LaunchFacts,
+  torchCudaVersion: string | undefined,
+  details: Record<string, unknown> | undefined,
+  diag: GpuRuntimeDiagnostics,
+  pythonActions: LaunchCheckResult['actions']
+): LaunchCheckResult {
+  const hasHipTorch = Boolean(details?.hip_version || facts.runtime.torch?.hipVersion)
+  const torchVersion =
+    (typeof details?.version === 'string' && details.version.trim()) ||
+    facts.runtime.torch?.version?.trim() ||
+    ''
+
+  if (torchCudaVersion && diag.unmaskedAvailable) {
+    return buildUnmaskedDeviceCheck('NVIDIA', diag, pythonActions)
+  }
+
+  if (!torchCudaVersion) {
+    return createLaunchCheck(
+      'comfyui-backend-runtime',
+      'runtime',
+      false,
+      'error',
+      hasHipTorch
+        ? `当前 Python 环境安装的是 AMD ROCm 版 PyTorch${torchVersion ? `（${torchVersion}）` : ''}，无法使用 CUDA 后端`
+        : `当前 Python 环境未安装 CUDA 版 PyTorch${torchVersion ? `（当前为 ${torchVersion}）` : ''}，无法使用 CUDA 后端`,
+      hasHipTorch
+        ? '请在应用市场重新选择 CUDA 计算版本应用，或在 Python 管理中切换到 CUDA 版 PyTorch 环境'
+        : '请在 Python 管理中切换到带 CUDA 的 PyTorch 环境，或在应用市场选择 CUDA 计算版本重新配置',
+      pythonActions
+    )
+  }
+
+  return createLaunchCheck(
+    'comfyui-backend-runtime',
+    'runtime',
+    false,
+    'error',
+    `当前 Python 环境无法使用 CUDA 后端${diag.reason ? `：${diag.reason}` : ''}`,
+    `已检测到 CUDA ${torchCudaVersion} 版 PyTorch${torchVersion ? `（${torchVersion}）` : ''}，但未能初始化 NVIDIA GPU；请确认 NVIDIA 显卡驱动正常（CUDA ${torchCudaVersion} 需匹配驱动）后重启，并检查是否有环境变量或启动参数屏蔽了 GPU`,
+    pythonActions
+  )
 }
 
 async function checkConfiguredPaths(
@@ -571,7 +637,33 @@ export async function runComfyuiPreflight(
         : backend === 'level-zero'
           ? 'xpu_available'
           : 'supports_directml'
-    if (details?.[signal] === false || details?.torch === false || (xpu && details?.xpu_error)) {
+    const torchCudaVersion =
+      typeof details?.cuda_version === 'string'
+        ? details.cuda_version.trim()
+        : details?.cuda_version === null
+          ? undefined
+          : facts.runtime.torch?.cudaVersion?.trim()
+    const issue =
+      backend === 'cuda' && typeof details?.cuda_available === 'boolean' && !details.error
+        ? cudaRuntimeIssue(facts, candidate, details, torchCudaVersion)
+        : undefined
+    if (issue) {
+      checks.push(
+        createLaunchCheck(
+          'comfyui-backend-runtime',
+          'runtime',
+          false,
+          'error',
+          issue.message,
+          issue.suggestion,
+          pythonActions
+        )
+      )
+    } else if (
+      details?.[signal] === false ||
+      details?.torch === false ||
+      (xpu && details?.xpu_error)
+    ) {
       const probeError =
         typeof details?.xpu_error === 'string' && details.xpu_error
           ? details.xpu_error
@@ -580,24 +672,18 @@ export async function runComfyuiPreflight(
             : ''
       const hasHipTorch = Boolean(details?.hip_version || facts.runtime.torch?.hipVersion)
       const isWinHost = /win/i.test(facts.host.os.platform || facts.host.os.name)
-      const hipDiag = backend === 'hip' ? readHipDiagnostics(details, probe?.stderr) : undefined
-      if (backend === 'hip' && hasHipTorch && hipDiag?.unmaskedAvailable) {
+      const gpuDiag =
+        backend === 'hip' || backend === 'cuda'
+          ? readGpuRuntimeDiagnostics(details, probe?.stderr)
+          : undefined
+      if (backend === 'hip' && hasHipTorch && gpuDiag?.unmaskedAvailable) {
+        checks.push(buildUnmaskedDeviceCheck('AMD', gpuDiag, pythonActions))
+      } else if (backend === 'cuda' && details?.torch !== false && !probeError && gpuDiag) {
         checks.push(
-          createLaunchCheck(
-            'comfyui-backend-runtime',
-            'runtime',
-            false,
-            'error',
-            `当前设备序号限制导致 PyTorch 无法识别 AMD GPU${hipDiag.activeMaskText ? `（${hipDiag.activeMaskText}）` : ''}`,
-            `${hipDiag.unmaskedDevicesText ? `未限制设备序号时检测到：${hipDiag.unmaskedDevicesText}。` : ''}请在启动参数中清空「CUDA 设备」或设为 all（或改填对应设备序号）`,
-            [
-              { id: LAUNCH_CHECK_ACTION_IDS.OpenLaunchSettings, label: '启动参数' },
-              ...pythonActions
-            ]
-          )
+          buildCudaRuntimeFailureCheck(facts, torchCudaVersion, details, gpuDiag, pythonActions)
         )
       } else {
-        const displayReason = probeError || (backend === 'hip' ? hipDiag?.reason || '' : '')
+        const displayReason = probeError || (backend === 'hip' ? gpuDiag?.reason || '' : '')
         const suggestion =
           backend === 'hip'
             ? hasHipTorch
