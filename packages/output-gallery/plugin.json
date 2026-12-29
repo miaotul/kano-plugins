@@ -15,7 +15,7 @@
     "fs": ["read", "write"]
   },
   "engines": {
-    "kano": "^1.1.5",
+    "kano": "^1.2.0",
     "pluginSdk": "^1.5.4"
   },
   "keywords": ["kano-plugin"],
