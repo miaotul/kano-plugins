@@ -21,8 +21,10 @@ import {
   checkWorkflowNodes,
   enableWorkflowExtension,
   fetchComfyObjectInfo,
+  openWorkflowInWebui,
   saveWorkflow,
-  resolveWorkflowNodes
+  resolveWorkflowNodes,
+  workflowDisplayStem
 } from './workflow-service'
 import WorkflowGraph from './WorkflowGraph.vue'
 import WorkflowParameters from './WorkflowParameters.vue'
@@ -41,7 +43,12 @@ const props = defineProps<{
   initialMode?: 'preview' | 'run'
 }>()
 const emit = defineEmits<{ close: []; setCover: [fullPath: string] }>()
-const apps = computed(() => (props.fixedApp ? [props.fixedApp] : props.api.apps.list()))
+const apps = computed(() => {
+  const all = props.api.apps.list()
+  if (!props.fixedApp) return all
+  const live = all.find((item) => item.id === props.fixedApp!.id)
+  return [live ?? props.fixedApp]
+})
 const selectedId = ref(props.initialAppId || (apps.value.length === 1 ? apps.value[0].id : ''))
 const app = computed(() => apps.value.find((item) => item.id === selectedId.value))
 const mode = ref<'preview' | 'run'>(props.initialMode ?? 'preview')
@@ -95,9 +102,10 @@ async function locateNode(id: string) {
 }
 watch([selectedId, () => props.workflow], () => {
   actionGeneration++
+  action.value = ''
   saved.value = ''
 })
-async function act(command: 'save' | 'launch' | 'enable', node?: MissingNode) {
+async function act(command: 'openWebui' | 'save' | 'launch' | 'enable', node?: MissingNode) {
   const target = app.value
   if (!target || action.value || installing.value) return
   action.value = command
@@ -110,25 +118,29 @@ async function act(command: 'save' | 'launch' | 'enable', node?: MissingNode) {
     } else if (command === 'enable' && node?.installed) {
       const installed = node.installed
       await enableWorkflowExtension(props.api, target, installed)
-      if (target.id === selectedId.value)
+      if (current === actionGeneration && target.id === selectedId.value)
         missing.value = missing.value.map((item) =>
           item.installed?.id === installed.id
             ? { ...item, installed: { ...item.installed, enabled: true } }
             : item
         )
+    } else if (command === 'openWebui') {
+      await openWorkflowInWebui(props.api, target, props.workflow)
+      if (current !== actionGeneration) return
+      props.api.ui?.toast?.success('已发送工作流到 WebUI', workflowDisplayStem(props.workflow.name))
+      emit('close')
     } else if (command === 'save') {
       if (!saved.value) {
         const path = await saveWorkflow(props.api, target, props.workflow)
         if (current !== actionGeneration) return
         saved.value = path
+        props.api.ui?.toast?.success('已保存到工作流库', path)
       }
-      await props.api.apps.openTab(target.id, 'webview')
-      if (current === actionGeneration) emit('close')
     }
   } catch (reason) {
-    setError(reason)
+    if (current === actionGeneration) setError(reason)
   } finally {
-    action.value = ''
+    if (current === actionGeneration) action.value = ''
   }
 }
 const missing = shallowRef<MissingNode[]>([])
@@ -296,20 +308,24 @@ async function install(retry = false) {
     <div class="flex flex-wrap items-center gap-2">
       <Button
         v-if="app"
-        :label="
-          app.status === 'running'
-            ? saved
-              ? '打开 WebUI'
-              : '保存工作流并打开 WebUI'
-            : '启动 ComfyUI'
-        "
-        :loading="action === (app.status === 'running' ? 'save' : 'launch')"
+        :label="app.status === 'running' ? '发送到 WebUI' : '启动 ComfyUI'"
+        :icon="app.status === 'running' ? 'i-lucide-send' : undefined"
+        :loading="action === (app.status === 'running' ? 'openWebui' : 'launch')"
         :disabled="
           !!action ||
           installing ||
           (app.status !== 'running' && (checking || !['stopped', 'error'].includes(app.status)))
         "
-        @click="act(app.status === 'running' ? 'save' : 'launch')"
+        @click="act(app.status === 'running' ? 'openWebui' : 'launch')"
+      />
+      <Button
+        v-if="app?.status === 'running' && !workflowKey"
+        :label="saved ? '已保存到工作流库' : '保存到工作流库'"
+        :icon="saved ? 'i-lucide-check' : 'i-lucide-bookmark-plus'"
+        severity="secondary"
+        :loading="action === 'save'"
+        :disabled="!!action || installing || !!saved"
+        @click="act('save')"
       />
       <Button
         v-if="app?.status === 'running'"
@@ -393,7 +409,7 @@ async function install(retry = false) {
       :workflow-key="workflowKey"
       @launch="act('launch')"
       @retry="check"
-      @save-and-open-webui="act('save')"
+      @open-in-webui="act('openWebui')"
       @set-cover="emit('setCover', $event)"
       @close="emit('close')"
     />
