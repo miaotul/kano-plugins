@@ -18,7 +18,7 @@ try {
     Write-Host '[4/5] 重新打包专属插件 .tgz...'
     $outDir = Join-Path $repo 'releases'
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    foreach ($pkg in @('sd-webui', 'civitai-red', 'sillytavern', 'ollama', 'mobile-gateway', 'cherry-studio')) {
+    foreach ($pkg in @('civitai-red', 'sillytavern', 'ollama', 'mobile-gateway', 'cherry-studio')) {
         $pkgDir = Join-Path $repo "packages\$pkg"
         Push-Location $pkgDir
         try {
