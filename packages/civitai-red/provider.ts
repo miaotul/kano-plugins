@@ -88,14 +88,17 @@ function https(value: unknown): string {
   }
 }
 
-export function civitaiRedPreviewUrl(value: unknown): string {
+export function civitaiRedPreviewUrl(value: unknown, isVideo = false): string {
   const source = https(value)
   if (!source) return ''
   const url = new URL(source)
   if (url.hostname === 'image.civitai.com' || url.hostname === 'image.civitai.red') {
     const parts = url.pathname.split('/').filter(Boolean)
     if (parts.length >= 4) {
-      url.pathname = `/${parts[0]}/${parts[1]}/anim=false,transcode=true,width=450,optimized=true/preview.jpeg`
+      const transform = isVideo
+        ? 'anim=false,transcode=true,width=450,optimized=true'
+        : 'anim=false,width=450,optimized=true'
+      url.pathname = `/${parts[0]}/${parts[1]}/${transform}/preview.jpeg`
     }
   }
   return url.href
@@ -109,7 +112,14 @@ function previews(value: unknown): string[] {
     ...all.filter((image) => record(image).type === 'video')
   ]
   return [
-    ...new Set(staticFirst.map((image) => civitaiRedPreviewUrl(record(image).url)).filter(Boolean))
+    ...new Set(
+      staticFirst
+        .map((image) => {
+          const r = record(image)
+          return civitaiRedPreviewUrl(r.url, r.type === 'video')
+        })
+        .filter(Boolean)
+    )
   ]
 }
 
