@@ -1,0 +1,34 @@
+name: Sync Upstream Kano Plugins
+
+on:
+  schedule:
+    # Run daily at 04:00 UTC (12:00 Beijing Time)
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch and merge upstream syncshio/kano-plugins
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/syncshio/kano-plugins.git
+          git fetch upstream main
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          echo "Commits behind upstream/main: $BEHIND"
+          if [ "$BEHIND" -eq "0" ]; then
+            echo "Already up to date."
+            exit 0
+          fi
+          git merge upstream/main --no-edit
+          git push origin main
