@@ -25,14 +25,17 @@ export function settingsCheck(
   )
 }
 
+export function isManagerEnabled(params: Record<string, unknown>): boolean {
+  return Boolean(params.enableManager || params.managerUi === 'legacy')
+}
+
 export function getDependencies(facts: LaunchFacts): PythonDependencySpec | false {
   const params = facts.params
   // The portable stack must never be re-resolved by the generic requirements repair.
   if (isOmniXpuEnabled(facts)) return false
   const base = resolvePath(facts.app.path, String(params.baseDirectory || facts.app.path))
   const files: NonNullable<PythonDependencySpec['files']> = [{ path: 'requirements.txt' }]
-  if (params.enableManager || params.managerUi === 'legacy')
-    files.push({ path: 'manager_requirements.txt' })
+  if (isManagerEnabled(params)) files.push({ path: 'manager_requirements.txt' })
   if (params.disableAllCustomNodes) {
     for (const name of lines(params.whitelistCustomNodes)) {
       files.push({

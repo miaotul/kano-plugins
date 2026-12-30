@@ -10,7 +10,7 @@ import {
 } from '@syncshio/kano-plugin-sdk/host'
 
 import { cudaRuntimeIssue } from '../../shared/cuda-runtime'
-import { getWebViewUrl, settingsCheck } from './configuration'
+import { getWebViewUrl, isManagerEnabled, settingsCheck } from './configuration'
 import { MANAGED_ARGS, lines } from './params'
 import { VramMode } from './types'
 import { isOmniXpuEnabled } from './omnixpu'
@@ -256,6 +256,34 @@ async function checkConfiguredPaths(
   return checks
 }
 
+async function checkLegacyManagerConflict(
+  facts: LaunchFacts,
+  api: PluginApi
+): Promise<LaunchCheckResult | undefined> {
+  if (!isManagerEnabled(facts.params) || !api.fs.listDir) return undefined
+  const base = resolvePath(facts.app.path, String(facts.params.baseDirectory || facts.app.path))
+  const entries = await api.fs.listDir(resolvePath(base, 'custom_nodes')).catch(() => [])
+  const whitelist = facts.params.disableAllCustomNodes
+    ? new Set(lines(facts.params.whitelistCustomNodes).map((name) => name.toLowerCase()))
+    : undefined
+  const legacy = entries.filter(
+    (entry) =>
+      entry.is_dir &&
+      entry.name.toLowerCase() === 'comfyui-manager' &&
+      (!whitelist || whitelist.has(entry.name.toLowerCase()))
+  )
+  if (!legacy.length) return undefined
+  return createLaunchCheck(
+    'comfyui-manager-legacy-conflict',
+    'host',
+    false,
+    'warning',
+    `已启用 ComfyUI-Manager（V4），但 custom_nodes 中仍存在未禁用的旧版目录（${legacy.map((e) => e.name).join('、')}）`,
+    '两套管理器并存可能导致节点冲突或界面异常，建议在自定义节点页禁用或移除旧版 ComfyUI-Manager',
+    [{ id: LAUNCH_CHECK_ACTION_IDS.OpenExtensionManagement, label: '自定义节点' }]
+  )
+}
+
 export async function runComfyuiPreflight(
   facts: LaunchFacts,
   api: PluginApi
@@ -311,7 +339,7 @@ export async function runComfyuiPreflight(
   } catch {
     return [settingsCheck('listen-address', '监听地址无法生成有效的 WebUI 地址')]
   }
-  const [paths, ports, probe] = await Promise.all([
+  const [paths, ports, legacyManagerConflict, probe] = await Promise.all([
     checkConfiguredPaths(facts, api),
     api.launch.checkHttpPort(
       Number(facts.params.port ?? 8188),
@@ -320,6 +348,7 @@ export async function runComfyuiPreflight(
       'port',
       url.protocol === 'https:' ? 'https' : 'http'
     ),
+    checkLegacyManagerConflict(facts, api),
     candidate?.selectable && !cpu && !configurationChecks.length
       ? api.launch.runRuntimeProbe(
           facts,
@@ -330,7 +359,12 @@ export async function runComfyuiPreflight(
         )
       : undefined
   ])
-  const checks = [...configurationChecks, ...paths, ...ports]
+  const checks = [
+    ...configurationChecks,
+    ...paths,
+    ...ports,
+    ...(legacyManagerConflict ? [legacyManagerConflict] : [])
+  ]
   if (omni && facts.params.omniSolAttention !== false) {
     const base = resolvePath(facts.app.path, String(facts.params.baseDirectory || facts.app.path))
     try {

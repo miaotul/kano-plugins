@@ -2,7 +2,7 @@ import type { ExtensionInfo, AppInstance, PluginApi } from '@syncshio/kano-plugi
 import { resolvePath } from '@syncshio/kano-plugin-sdk/host'
 import { record, type Workflow } from './workflow'
 import { collectRuntimeNodes, repoKey } from './workflow-nodes'
-import { workflowBasePath, workflowExtensionConfig } from './workflow-service'
+import { workflowBasePath, workflowExtensionConfig, workflowUserPath } from './workflow-service'
 
 export interface OfflineInspection {
   installed: number
@@ -52,6 +52,53 @@ export function inspectLocalNodes(
   return result
 }
 
+async function readJsonRecord(
+  api: PluginApi,
+  path: string
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const parsed = JSON.parse(await api.fs.readFile(path))
+    return record(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function readCachedManagerNodeMap(api: PluginApi, app: AppInstance) {
+  if (!api.fs.listDir) return undefined
+  const userDir = workflowUserPath(app)
+  for (const rel of ['__manager/cache', 'default/ComfyUI-Manager/cache']) {
+    const dir = resolvePath(userDir, rel)
+    const entries = await api.fs.listDir(dir).catch(() => [])
+    const candidates = entries.filter(
+      (entry) => !entry.is_dir && /(?:^|_)extension-node-map\.json$/i.test(entry.name)
+    )
+    if (!candidates.length) continue
+    const scored = await Promise.all(
+      candidates.map(async (entry) => {
+        const path = resolvePath(dir, entry.name)
+        const rawTime =
+          entry.mod_time ??
+          (await api.fs
+            .stat?.(path)
+            .then((info) => info.mod_time)
+            .catch(() => ''))
+        return {
+          path,
+          mtime: rawTime ? Date.parse(rawTime) || 0 : 0,
+          exact: entry.name.toLowerCase() === 'extension-node-map.json'
+        }
+      })
+    )
+    scored.sort((a, b) => b.mtime - a.mtime || Number(b.exact) - Number(a.exact))
+    for (const { path } of scored) {
+      const parsed = await readJsonRecord(api, path)
+      if (parsed) return parsed
+    }
+  }
+  return undefined
+}
+
 export async function offlineWorkflowNodes(api: PluginApi, app: AppInstance, workflow: Workflow) {
   const installed = await api.extensions.defaultScan(
     { ...app, path: workflowBasePath(app) },
@@ -63,10 +110,10 @@ export async function offlineWorkflowNodes(api: PluginApi, app: AppInstance, wor
       (name) => name?.toLowerCase() === 'comfyui-manager'
     )
   )
-  let index: unknown
-  if (manager) {
-    const path = resolvePath(manager.path, 'extension-node-map.json')
-    if (await api.fs.exists(path)) index = JSON.parse(await api.fs.readFile(path))
-  }
+  const index =
+    (await readCachedManagerNodeMap(api, app)) ??
+    (manager
+      ? await readJsonRecord(api, resolvePath(manager.path, 'extension-node-map.json'))
+      : undefined)
   return inspectLocalNodes(workflow, installed, index)
 }

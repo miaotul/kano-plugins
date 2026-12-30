@@ -20,6 +20,12 @@ export function workflowBasePath(app: AppInstance): string {
   return resolvePath(app.path, String(app.params.baseDirectory || app.path))
 }
 
+export function workflowUserPath(app: AppInstance): string {
+  return app.params.userDirectory
+    ? resolvePath(app.path, String(app.params.userDirectory))
+    : resolvePath(workflowBasePath(app), 'user')
+}
+
 export async function enableWorkflowExtension(
   api: PluginApi,
   app: AppInstance,

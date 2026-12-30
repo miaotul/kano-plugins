@@ -60,6 +60,64 @@ it('uses the local Manager index and package state while offline', async () => {
   })
 })
 
+it('prefers ComfyUI-Manager V4 cached extension-node-map.json under user/__manager/cache', async () => {
+  const flow = parseWorkflow({
+    nodes: ['Installed', 'Missing', 'Note'].map((type, id) => ({ type, id }))
+  })
+  const olderIndex = { 'https://github.com/owner/Old': [['OldOnly'], {}] }
+  const latestIndex = Object.fromEntries(
+    ['Installed', 'Missing'].map((type) => ['https://github.com/owner/' + type, [[type], {}]])
+  )
+  const fs = {
+    exists: vi.fn(async (path: string) =>
+      [
+        '/data/user/__manager/cache',
+        '/data/user/__manager/cache/111_extension-node-map.json',
+        '/data/user/__manager/cache/222_extension-node-map.json'
+      ].includes(path)
+    ),
+    listDir: vi.fn(async () => [
+      {
+        name: '111_extension-node-map.json',
+        is_dir: false,
+        size: 10,
+        mod_time: '2026-10-01T00:00:00Z'
+      },
+      {
+        name: '222_extension-node-map.json',
+        is_dir: false,
+        size: 10,
+        mod_time: '2026-12-30T00:00:00Z'
+      }
+    ]),
+    readFile: vi.fn(async (path: string) =>
+      path.includes('222_') ? JSON.stringify(latestIndex) : JSON.stringify(olderIndex)
+    )
+  }
+  const installed: ExtensionInfo[] = [
+    {
+      id: 'Installed',
+      name: 'Installed',
+      path: '/data/custom_nodes/Installed',
+      relativePath: 'custom_nodes/Installed',
+      enabled: true,
+      isGitRepo: false
+    }
+  ]
+  const api = {
+    extensions: { defaultScan: vi.fn().mockResolvedValue(installed) },
+    fs,
+    http: { getJson: vi.fn() }
+  } as unknown as PluginApi
+  const report = await offlineWorkflowNodes(api, app, flow)
+  expect(report).toEqual({
+    installed: 1,
+    unknown: 0,
+    issues: [{ type: 'Missing', reason: '未找到对应的节点包目录' }]
+  })
+  expect(fs.readFile).toHaveBeenCalledWith('/data/user/__manager/cache/222_extension-node-map.json')
+})
+
 it('checks prompt-only node types against the local index without losing UI package hints', () => {
   const flow = parseWorkflow({
     workflow: { nodes: [{ id: 1, type: 'Shared', properties: { cnr_id: 'my-pack' } }] },
