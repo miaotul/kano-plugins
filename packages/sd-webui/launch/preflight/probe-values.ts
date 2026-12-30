@@ -1,17 +1,8 @@
 import type { LaunchFacts } from '@syncshio/kano-plugin-sdk'
 
 export function parseMajorVersion(version?: string): number | undefined {
-  if (!version) {
-    return undefined
-  }
-
-  const match = version.match(/^(\d+)/)
-  if (!match) {
-    return undefined
-  }
-
-  const parsed = Number.parseInt(match[1], 10)
-  return Number.isNaN(parsed) ? undefined : parsed
+  const match = version?.trim().match(/^(\d+)/)
+  return match ? Number(match[1]) : undefined
 }
 
 export function readProbeString(

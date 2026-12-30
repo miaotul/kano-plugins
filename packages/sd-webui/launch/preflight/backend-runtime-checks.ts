@@ -11,13 +11,14 @@ import type { PythonProbeResult } from '@syncshio/kano-plugin-sdk'
 
 import { getRuntimePackageVersion } from '@syncshio/kano-plugin-sdk/host'
 
-import { CudaAllocatorBackend, XAttnOptimization } from '../../types'
+import { CudaAllocatorBackend, isForgeNeoFork, XAttnOptimization } from '../../types'
 import {
   applyLaunchParamAction,
   openPythonSettingsAction,
   switchToCpuBackendAction
 } from './actions'
 import { parseMajorVersion, readProbeBoolean, readProbeString } from './probe-values'
+import { cudaRuntimeIssue } from '../../../../shared/cuda-runtime'
 
 export type RuntimeProbes = Partial<
   Record<
@@ -25,6 +26,35 @@ export type RuntimeProbes = Partial<
     PythonProbeResult
   >
 >
+
+function readTorchInitReason(
+  details: Record<string, unknown> | undefined,
+  stderr?: string,
+  includeHipErrors = false
+): string {
+  const probeError = readProbeString(details, 'error')?.trim()
+  if (probeError) return probeError.length > 160 ? `${probeError.slice(0, 159)}…` : probeError
+
+  if (includeHipErrors) {
+    const hipErrorName = readProbeString(details, 'hip_error_name')?.trim()
+    const hipErrorString = readProbeString(details, 'hip_error_string')?.trim()
+    if (hipErrorName || hipErrorString) {
+      const reason = `${hipErrorName || hipErrorString}${hipErrorString && hipErrorName && hipErrorString !== hipErrorName ? `: ${hipErrorString}` : ''}`
+      return reason.length > 160 ? `${reason.slice(0, 159)}…` : reason
+    }
+  }
+
+  const rawWarnings = Array.isArray(details?.cuda_warnings) ? details.cuda_warnings : []
+  const firstWarning = rawWarnings.find(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0
+  )
+  const stderrLine = stderr
+    ?.split(/\r?\n/)
+    .map((item) => item.trim())
+    .find((item) => /hip|rocm|cuda|driver|device|error|warning/i.test(item))
+  const detailReason = firstWarning || stderrLine || ''
+  return detailReason.length > 160 ? `${detailReason.slice(0, 159)}…` : detailReason
+}
 
 function checkCudaRuntime(
   facts: LaunchFacts,
@@ -35,7 +65,9 @@ function checkCudaRuntime(
   const torchProbeDetails = getProbeDetails(probes['torch-runtime'])
   const onnxProbeDetails = getProbeDetails(probes['onnxruntime-cuda'])
   const torchCudaVersion =
-    readProbeString(torchProbeDetails, 'cuda_version') || facts.runtime.torch?.cudaVersion
+    torchProbeDetails?.cuda_version === null
+      ? undefined
+      : readProbeString(torchProbeDetails, 'cuda_version') || facts.runtime.torch?.cudaVersion
   const onnxUseCuda =
     readProbeBoolean(onnxProbeDetails, 'use_cuda') ?? facts.runtime.onnxruntime?.useCuda ?? false
   const hasIncompleteCudaProbe = Boolean(
@@ -48,7 +80,38 @@ function checkCudaRuntime(
   const hasPrimaryCudaEvidence = Boolean(torchProbeDetails || runtimeKnown)
   const cudaRuntimeReady = cudaAvailable === true || Boolean(torchCudaVersion) || onnxUseCuda
 
-  if (cudaAvailable === false || (hasPrimaryCudaEvidence && !cudaRuntimeReady)) {
+  const issue = cudaRuntimeIssue(facts, candidate, torchProbeDetails, torchCudaVersion)
+  if (issue) {
+    checks.push(
+      createLaunchCheck(
+        issue.kind === 'driver' ? 'sd-webui-cuda-driver-version' : 'sd-webui-cuda-architecture',
+        'runtime',
+        false,
+        'error',
+        issue.message,
+        issue.suggestion,
+        [openPythonSettingsAction(), switchToCpuBackendAction()]
+      )
+    )
+  } else if (cudaAvailable === false && torchCudaVersion) {
+    const unmaskedAvailable = readProbeBoolean(torchProbeDetails, 'unmasked_cuda_available')
+    const clippedReason = readTorchInitReason(torchProbeDetails, probes['torch-runtime']?.stderr)
+    checks.push(
+      createLaunchCheck(
+        'sd-webui-cuda-runtime-missing',
+        'runtime',
+        false,
+        'error',
+        unmaskedAvailable
+          ? '当前设备序号限制导致 PyTorch 无法识别 NVIDIA GPU'
+          : `已检测到 CUDA ${torchCudaVersion} 版 PyTorch，但未能初始化 NVIDIA GPU${clippedReason ? `（${clippedReason}）` : ''}`,
+        unmaskedAvailable
+          ? '请移除环境变量中的设备限制，或检查 CUDA 设备序号配置'
+          : `请确认 NVIDIA 显卡驱动与 CUDA ${torchCudaVersion} 兼容并重启，或在 Python 管理中切换到匹配的 PyTorch 环境`,
+        [openPythonSettingsAction(), switchToCpuBackendAction()]
+      )
+    )
+  } else if (cudaAvailable === false || (hasPrimaryCudaEvidence && !cudaRuntimeReady)) {
     checks.push(
       createLaunchCheck(
         'sd-webui-cuda-runtime-missing',
@@ -84,26 +147,7 @@ function checkCudaRuntime(
     )
   }
 
-  const hostCudaMajor = parseMajorVersion(facts.host.backends.cuda?.driverSupportedVersion)
   const torchCudaMajor = parseMajorVersion(torchCudaVersion)
-  if (
-    hostCudaMajor !== undefined &&
-    torchCudaMajor !== undefined &&
-    hostCudaMajor < torchCudaMajor
-  ) {
-    checks.push(
-      createLaunchCheck(
-        'sd-webui-cuda-driver-version',
-        'runtime',
-        false,
-        'error',
-        `宿主驱动支持的 CUDA 主版本 ${hostCudaMajor} 低于当前 torch 运行时要求的 ${torchCudaMajor}`,
-        '请升级显卡驱动，或切换到匹配当前驱动版本的 Python 环境',
-        [openPythonSettingsAction(), switchToCpuBackendAction()]
-      )
-    )
-  }
-
   const onnxCudaMajor = parseMajorVersion(
     readProbeString(onnxProbeDetails, 'cuda_version') || facts.runtime.onnxruntime?.cudaVersion
   )
@@ -210,16 +254,26 @@ function checkHipRuntime(
     )
   } else if (backend === 'hip' && hipRuntimeReady && cudaAvailable === false) {
     const isWindows = /win/i.test(facts.host.os.platform || facts.host.os.name)
+    const clippedReason = readTorchInitReason(
+      torchProbeDetails,
+      probes['torch-runtime']?.stderr,
+      true
+    )
+    const unmaskedAvailable = readProbeBoolean(torchProbeDetails, 'unmasked_cuda_available')
     checks.push(
       createLaunchCheck(
         'sd-webui-hip-runtime-unavailable',
         'runtime',
         false,
         'error',
-        '已检测到 ROCm 版 PyTorch，但未能初始化 AMD GPU',
-        isWindows
-          ? '请确认显卡支持当前 ROCm 版本并更新至最新 AMD Adrenalin 驱动，或改用 DirectML / CPU'
-          : '请确认显卡支持当前 ROCm 版本、内核 amdgpu/kfd 驱动正常且当前用户具备 render/video 权限',
+        unmaskedAvailable
+          ? '当前设备序号限制导致 PyTorch 无法识别 AMD GPU'
+          : `已检测到 ROCm 版 PyTorch，但未能初始化 AMD GPU${clippedReason ? `（${clippedReason}）` : ''}`,
+        unmaskedAvailable
+          ? '未限制设备序号时 PyTorch 可检测到 AMD GPU；请检查多卡/核显配置或改用自动设备选择'
+          : isWindows
+            ? '请确认显卡支持当前 ROCm 版本并安装匹配的 AMD Adrenalin 驱动后重启，或改用 DirectML / CPU'
+            : '请确认显卡支持当前 ROCm 版本、内核 amdgpu/kfd 驱动正常且当前用户具备 render/video 权限',
         [openPythonSettingsAction(), switchToCpuBackendAction()]
       )
     )
@@ -261,6 +315,19 @@ function checkHipRuntime(
 }
 
 function checkDirectmlRuntime(facts: LaunchFacts, probes: RuntimeProbes): LaunchCheckResult[] {
+  if (isForgeNeoFork(facts.repo?.forkId)) {
+    return [
+      createLaunchCheck(
+        'sd-webui-forge-neo-directml-unsupported',
+        'runtime',
+        false,
+        'error',
+        'Forge Neo 已移除 DirectML 支持，无法使用 DirectML 后端启动',
+        '请切换到 CUDA、ROCm/HIP 或 CPU 后端',
+        [switchToCpuBackendAction()]
+      )
+    ]
+  }
   const runtimeKnown = facts.runtime.status === 'collected'
   const torchProbeDetails = getProbeDetails(probes['torch-runtime'])
   const torchSupportsDirectML =

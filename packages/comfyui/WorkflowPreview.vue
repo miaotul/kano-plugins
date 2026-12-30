@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import type { AppInstance, PluginApi, ExtensionMarketItem } from '@syncshio/kano-plugin-sdk'
-import { Button, SegmentedControl, Select, SettingsSection } from '@syncshio/kano-plugin-sdk/host'
+import {
+  getPluginErrorDetail,
+  type AppInstance,
+  type PluginApi,
+  type ExtensionMarketItem
+} from '@syncshio/kano-plugin-sdk'
+import {
+  Button,
+  Disclosure,
+  SegmentedControl,
+  Select,
+  SettingsSection
+} from '@syncshio/kano-plugin-sdk/host'
 import type { ExtensionBatchResult } from '@syncshio/kano-plugin-sdk'
 
 import type { Workflow } from './workflow'
@@ -91,7 +102,7 @@ async function act(command: 'save' | 'launch' | 'enable', node?: MissingNode) {
   if (!target || action.value || installing.value) return
   action.value = command
   const current = actionGeneration
-  error.value = ''
+  clearError()
   try {
     if (command === 'launch') {
       if (target.status === 'running') await props.api.apps.restart(target.id)
@@ -115,7 +126,7 @@ async function act(command: 'save' | 'launch' | 'enable', node?: MissingNode) {
       if (current === actionGeneration) emit('close')
     }
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : String(reason)
+    setError(reason)
   } finally {
     action.value = ''
   }
@@ -126,7 +137,20 @@ const offline = shallowRef<OfflineInspection>()
 const checking = ref(false)
 const installing = ref(false)
 const error = ref('')
+const errorDetail = ref('')
 const progress = ref('')
+
+function setError(reason: unknown) {
+  const summary = reason instanceof Error ? reason.message : String(reason)
+  const rawDetail = getPluginErrorDetail(reason)
+  error.value = summary
+  errorDetail.value = rawDetail && rawDetail !== summary ? rawDetail : ''
+}
+
+function clearError() {
+  error.value = ''
+  errorDetail.value = ''
+}
 const choices = ref<Record<string, string>>({})
 const result = shallowRef<ExtensionBatchResult>()
 const lastPackages = shallowRef<ExtensionMarketItem[]>([])
@@ -138,7 +162,7 @@ const retryInstall = computed(
 const nodeNames = computed(() =>
   Object.fromEntries(props.workflow.nodes.map((node) => [node.id, node.title]))
 )
-const nodeTypes = computed(() => [...new Set(props.workflow.nodes.map((node) => node.type))])
+const nodeTypes = computed(() => new Set(props.workflow.nodes.map((node) => node.type)))
 const missingTypes = computed(() => missing.value.map((node) => node.type))
 const fingerprint = computed(() =>
   JSON.stringify(
@@ -163,7 +187,7 @@ watch(
     objectInfo.value = undefined
     missing.value = []
     choices.value = {}
-    error.value = ''
+    clearError()
     if (!installing.value) {
       result.value = undefined
       lastPackages.value = []
@@ -189,14 +213,16 @@ async function check() {
   result.value = undefined
   lastPackages.value = []
   offline.value = undefined
-  error.value = ''
+  clearError()
   try {
     if (target.status !== 'running') {
       const report = await offlineWorkflowNodes(props.api, target, props.workflow)
       if (current === generation) offline.value = report
       return
     }
-    const rawInfo = await fetchComfyObjectInfo(props.api, target)
+    const rawInfo = await fetchComfyObjectInfo(props.api, target, props.workflow, {
+      shouldContinue: () => current === generation
+    })
     if (current !== generation) return
     objectInfo.value = rawInfo as ComfyObjectInfoMap
     const absent = await checkWorkflowNodes(props.api, target, props.workflow, rawInfo)
@@ -206,8 +232,7 @@ async function check() {
     const resolved = await resolveWorkflowNodes(props.api, target, props.workflow, absent)
     if (current === generation) missing.value = resolved
   } catch (reason) {
-    if (current === generation)
-      error.value = reason instanceof Error ? reason.message : String(reason)
+    if (current === generation) setError(reason)
   } finally {
     if (current === generation) checking.value = false
   }
@@ -219,14 +244,14 @@ async function install(retry = false) {
   if (!selected.length) return
   lastPackages.value = [...selected]
   installing.value = true
-  error.value = ''
+  clearError()
   result.value = undefined
   try {
     result.value = await props.api.extensions.installBatch(target.id, selected, (text) => {
       progress.value = text
     })
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : String(reason)
+    setError(reason)
   } finally {
     installing.value = false
     progress.value = ''
@@ -240,7 +265,7 @@ async function install(retry = false) {
       <div class="min-w-0">
         <p class="kano-field-label break-all">{{ workflow.name }}</p>
         <p class="kano-field-hint tabular-nums">
-          {{ workflow.nodes.length }} 个节点 · {{ nodeTypes.length }} 种类型 ·
+          {{ workflow.nodes.length }} 个节点 · {{ nodeTypes.size }} 种类型 ·
           {{ workflow.links.length }} 条连接
         </p>
       </div>
@@ -320,9 +345,16 @@ async function install(retry = false) {
         @click="install(true)"
       />
     </div>
-    <p v-if="error" role="alert" class="whitespace-pre-wrap break-words text-sm text-danger">
-      {{ error }}
-    </p>
+    <div v-if="error" class="space-y-2">
+      <p role="alert" class="whitespace-pre-wrap break-words text-sm text-danger">
+        {{ error }}
+      </p>
+      <Disclosure v-if="errorDetail" title="技术信息" variant="subtle">
+        <pre
+          class="max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-text-secondary"
+          >{{ errorDetail }}</pre>
+      </Disclosure>
+    </div>
     <p v-if="installing" role="status" class="break-words text-sm text-text-secondary">
       {{ progress || '正在准备安装…' }} 关闭预览后任务继续。
     </p>
@@ -356,8 +388,11 @@ async function install(retry = false) {
       :app="app"
       :workflow="workflow"
       :object-info="objectInfo"
+      :loading="checking"
+      :load-error="error"
       :workflow-key="workflowKey"
       @launch="act('launch')"
+      @retry="check"
       @save-and-open-webui="act('save')"
       @set-cover="emit('setCover', $event)"
       @close="emit('close')"
@@ -509,6 +544,7 @@ async function install(retry = false) {
                   </p>
                 </div>
                 <Button
+                  v-if="nodeTypes.has(node.type)"
                   size="small"
                   text
                   severity="secondary"

@@ -126,7 +126,36 @@ function stripYamlFrontmatter(markdown: string): string {
   return markdown.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim()
 }
 
-export function createHubProvider(id: string, name: string, origin: string): ModelMarketProvider {
+const MAX_TYPE_FILTER_PAGES = 3
+
+function parseNextCursor(
+  nextLink: string | undefined,
+  requestUrl: URL,
+  allowedOrigins: ReadonlySet<string>
+): string | undefined {
+  if (!nextLink) return undefined
+  try {
+    const next = new URL(nextLink, requestUrl)
+    if (
+      next.protocol !== 'https:' ||
+      !allowedOrigins.has(next.origin) ||
+      next.pathname !== requestUrl.pathname
+    ) {
+      return undefined
+    }
+    return next.searchParams.get('cursor') || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function createHubProvider(
+  id: string,
+  name: string,
+  origin: string,
+  options?: { linkOrigins?: string[] }
+): ModelMarketProvider {
+  const allowedLinkOrigins = new Set([origin, ...(options?.linkOrigins || [])])
   async function detail(
     modelId: string,
     ctx: ModelMarketContext,
@@ -219,42 +248,66 @@ export function createHubProvider(id: string, name: string, origin: string): Mod
       apiKey: { label: name + ' Token', helpUrl: 'https://huggingface.co/settings/tokens' }
     },
     async search(query, ctx) {
-      const url = new URL(origin + '/api/models')
-      url.searchParams.set('limit', String(Math.min(100, Math.max(1, query.limit))))
-      url.searchParams.set(
-        'sort',
-        ['downloads', 'lastModified', 'likes'].includes(query.sort) ? query.sort : 'downloads'
-      )
-      url.searchParams.set('direction', '-1')
-      for (const field of [
-        'author',
-        'downloads',
-        'lastModified',
-        'library_name',
-        'pipeline_tag',
-        'tags'
-      ])
-        url.searchParams.append('expand', field)
-      if (query.cursor) url.searchParams.set('cursor', query.cursor)
-      if (query.search.trim())
-        url.searchParams.set(
-          { name: 'search', author: 'author', tag: 'filter' }[query.searchBy],
-          query.search.trim()
-        )
-      const page = ctx.http.getJsonPage
-        ? await ctx.http.getJsonPage(url.href)
-        : { data: await ctx.http.getJson(url.href), next: undefined }
-      if (!Array.isArray(page.data)) throw new Error('Hugging Face 返回了无效的模型列表')
-      const items = page.data
-        .map((r) => summary(repo(r), origin))
-        .filter((r) => !query.types.length || query.types.includes(r.type))
-      let nextCursor: string | undefined
-      if (page.next) {
-        const next = new URL(page.next, url)
-        if (next.origin === origin && next.pathname === url.pathname)
-          nextCursor = next.searchParams.get('cursor') || undefined
+      const targetLimit = Math.min(100, Math.max(1, query.limit))
+      const hasTypeFilter = query.types.length > 0
+      const pushDownLora = query.types.length === 1 && query.types[0] === 'lora'
+      const fetchLimit = !hasTypeFilter || pushDownLora ? targetLimit : 100
+      const maxPages = hasTypeFilter ? MAX_TYPE_FILTER_PAGES : 1
+      const sort = ['downloads', 'lastModified', 'likes'].includes(query.sort)
+        ? query.sort
+        : 'downloads'
+      const keyword = query.search.trim()
+      const buildUrl = (cursor?: string) => {
+        const url = new URL(origin + '/api/models')
+        url.searchParams.set('limit', String(fetchLimit))
+        url.searchParams.set('sort', sort)
+        url.searchParams.set('direction', '-1')
+        for (const field of [
+          'author',
+          'downloads',
+          'lastModified',
+          'library_name',
+          'pipeline_tag',
+          'tags'
+        ])
+          url.searchParams.append('expand', field)
+        if (cursor) url.searchParams.set('cursor', cursor)
+        if (keyword) {
+          url.searchParams.append(
+            { name: 'search', author: 'author', tag: 'filter' }[query.searchBy],
+            keyword
+          )
+        }
+        if (pushDownLora && !(query.searchBy === 'tag' && keyword.toLowerCase() === 'lora')) {
+          url.searchParams.append('filter', 'lora')
+        }
+        return url
       }
-      return { items, nextCursor }
+      const collected = new Map<string, MarketModelSummary>()
+      let cursor = query.cursor
+      let nextCursor: string | undefined
+      for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+        if (ctx.signal.aborted) {
+          if (typeof ctx.signal.throwIfAborted === 'function') ctx.signal.throwIfAborted()
+          throw new Error('平台请求已取消')
+        }
+        const url = buildUrl(cursor)
+        const page = ctx.http.getJsonPage
+          ? await ctx.http.getJsonPage(url.href)
+          : { data: await ctx.http.getJson(url.href), next: undefined }
+        if (!Array.isArray(page.data)) throw new Error('Hugging Face 返回了无效的模型列表')
+        for (const raw of page.data) {
+          const item = summary(repo(raw), origin)
+          if (!hasTypeFilter || query.types.includes(item.type)) {
+            collected.set(item.id, item)
+          }
+        }
+        const candidate = parseNextCursor(page.next, url, allowedLinkOrigins)
+        nextCursor = candidate && candidate !== cursor ? candidate : undefined
+        if (!nextCursor || collected.size >= targetLimit) break
+        cursor = nextCursor
+      }
+      return { items: [...collected.values()], nextCursor }
     },
     getDetail: detail,
     async resolveDownload({ modelId, versionId, fileId }, ctx) {

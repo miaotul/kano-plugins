@@ -3,7 +3,8 @@ import {
   connectRecipeStudio,
   definePlugin,
   SharedModelDirectories,
-  type PluginAppContribution
+  type PluginAppContribution,
+  type PluginLaunchParticipant
 } from '@syncshio/kano-plugin-sdk'
 import { launchProvider } from './launch'
 import { modelProvider } from './models'
@@ -12,6 +13,37 @@ import { versionProvider } from './version'
 import { discoverImport } from './discover-import'
 import { sdGallerySource } from './gallery-source'
 import { createPortableGitLaunchParticipant } from './portable-git'
+import { detectForgeVersionFromSource } from './types'
+
+export function createForgeForkDetectionParticipant(): PluginLaunchParticipant {
+  return {
+    id: 'forge-fork-detect',
+    order: -500,
+    filter: { pluginIds: ['sd-webui'] },
+    async collectFacts(ctx) {
+      const versionFile = ctx.api.launch.resolvePath(
+        ctx.facts.app.path,
+        'modules_forge/forge_version.py'
+      )
+      try {
+        if (!(await ctx.api.fs.exists(versionFile))) return
+        const detected = detectForgeVersionFromSource(await ctx.api.fs.readFile(versionFile))
+        if (!detected) return
+        ctx.facts.repo = {
+          commit: ctx.facts.repo?.commit ?? '',
+          commitShort: ctx.facts.repo?.commitShort ?? '',
+          branch: ctx.facts.repo?.branch || (detected === 'forge-neo' ? 'neo' : 'classic'),
+          tags: ctx.facts.repo?.tags ?? [],
+          remoteUrl: ctx.facts.repo?.remoteUrl ?? '',
+          commitOrder: ctx.facts.repo?.commitOrder,
+          forkId: detected
+        }
+      } catch {
+        // Keep Git-based fork detection when the Forge version marker cannot be read.
+      }
+    }
+  }
+}
 
 const appContribution: PluginAppContribution = {
   icon: 'i-lucide-image',
@@ -20,7 +52,6 @@ const appContribution: PluginAppContribution = {
     { type: 'file', pattern: 'launch.py', weight: 10 },
     { type: 'file', pattern: 'webui.py', weight: 8 },
     { type: 'folder', pattern: 'modules', weight: 5 },
-    { type: 'folder', pattern: 'modules_forge', weight: 10 },
     { type: 'git-remote', pattern: 'AUTOMATIC1111/stable-diffusion-webui', weight: 20 },
     { type: 'git-remote', pattern: 'vladmandic/automatic', weight: 20 },
     { type: 'git-remote', pattern: 'lllyasviel/stable-diffusion-webui-forge', weight: 20 },
@@ -91,7 +122,10 @@ const appContribution: PluginAppContribution = {
 
 export const sdWebuiPlugin = definePlugin({
   app: appContribution,
-  launchParticipants: [createPortableGitLaunchParticipant('sd-webui')],
+  launchParticipants: [
+    createForgeForkDetectionParticipant(),
+    createPortableGitLaunchParticipant('sd-webui')
+  ],
   activate(api) {
     connectOutputGallery(api, sdGallerySource)
     connectRecipeStudio(api, {

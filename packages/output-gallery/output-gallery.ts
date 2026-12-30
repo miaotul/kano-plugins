@@ -1,7 +1,27 @@
-import type { PluginApi, PluginFsApi } from '@syncshio/kano-plugin-sdk'
+import type {
+  GalleryAssetKind,
+  GalleryMediaMeta,
+  PluginApi,
+  PluginFsApi
+} from '@syncshio/kano-plugin-sdk'
 import { resolvePath } from '@syncshio/kano-plugin-sdk/host'
 import type { GalleryDetails, GalleryLora, GalleryRoot } from './connect'
-import type { GalleryRpcFileItem, GalleryRpcParsedMetadata } from './gallery-rpc'
+import type {
+  GalleryRpcFileDetail,
+  GalleryRpcFileItem,
+  GalleryRpcParsedMetadata,
+  GalleryRpcTag
+} from './gallery-rpc'
+
+export const TAG_DOT_CLASS: Record<GalleryRpcTag['color'], string> = {
+  neutral: 'bg-text-muted',
+  info: 'bg-accent',
+  success: 'bg-success-dot',
+  warning: 'bg-warning-dot',
+  danger: 'bg-danger-dot'
+}
+
+export type AssetKind = GalleryAssetKind
 
 export interface OutputFile {
   id: string
@@ -10,15 +30,18 @@ export interface OutputFile {
   size: number
   modified?: string
   modifiedTime: number
-  kind: 'video' | 'image'
+  kind: AssetKind
   rootPath?: string
   dirPath?: string
   relDir?: string
   width?: number
   height?: number
+  durationMs?: number
+  mediaMeta?: GalleryMediaMeta
   sourceFormat?: 'comfyui' | 'sd-webui' | 'novelai' | 'other' | 'none'
   positive?: string
   negative?: string
+  hasPrompt?: boolean
   models?: string[]
   loras?: GalleryLora[]
   sampler?: string
@@ -30,9 +53,166 @@ export interface OutputFile {
 }
 
 export type OutputSort =
-  'latest' | 'oldest' | 'size' | 'size-asc' | 'name' | 'name-desc' | 'pixels-desc'
+  | 'latest'
+  | 'oldest'
+  | 'size'
+  | 'size-asc'
+  | 'name'
+  | 'name-desc'
+  | 'pixels-desc'
+  | 'duration-desc'
+  | 'duration-asc'
 
 const collator = new Intl.Collator('zh-CN', { numeric: true })
+
+export function classifyAssetKind(name: string): AssetKind | '' {
+  const ext = name.slice(name.lastIndexOf('.')).toLowerCase()
+  switch (ext) {
+    case '.png':
+    case '.webp':
+    case '.jpg':
+    case '.jpeg':
+    case '.gif':
+    case '.avif':
+    case '.bmp':
+    case '.tiff':
+    case '.tif':
+    case '.tga':
+    case '.exr':
+    case '.hdr':
+    case '.svg':
+      return 'image'
+    case '.mp4':
+    case '.webm':
+    case '.mov':
+    case '.mkv':
+    case '.avi':
+    case '.m4v':
+      return 'video'
+    case '.flac':
+    case '.mp3':
+    case '.wav':
+    case '.ogg':
+    case '.opus':
+    case '.m4a':
+    case '.aac':
+      return 'audio'
+    case '.glb':
+    case '.gltf':
+    case '.obj':
+    case '.stl':
+    case '.ply':
+    case '.fbx':
+    case '.usdz':
+    case '.splat':
+    case '.spz':
+    case '.ksplat':
+      return 'model3d'
+    case '.txt':
+    case '.md':
+    case '.srt':
+    case '.vtt':
+    case '.json':
+    case '.csv':
+    case '.mtl':
+    case '.cube':
+      return 'document'
+    default:
+      return ''
+  }
+}
+
+export function assetKindLabel(kind: AssetKind): string {
+  switch (kind) {
+    case 'image':
+      return '图片'
+    case 'video':
+      return '视频'
+    case 'audio':
+      return '音频'
+    case 'model3d':
+      return '3D 模型'
+    case 'document':
+      return '文本'
+  }
+}
+
+export function assetKindIcon(kind: AssetKind): string {
+  switch (kind) {
+    case 'image':
+      return 'i-lucide-image'
+    case 'video':
+      return 'i-lucide-film'
+    case 'audio':
+      return 'i-lucide-music'
+    case 'model3d':
+      return 'i-lucide-box'
+    case 'document':
+      return 'i-lucide-file-text'
+  }
+}
+
+export function fileExtensionBadge(name: string): string {
+  const dot = name.lastIndexOf('.')
+  if (dot < 0 || dot === name.length - 1) return ''
+  return name.slice(dot + 1).toUpperCase()
+}
+
+export function formatDuration(ms?: number): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return ''
+  const totalSec = Math.round(ms / 1000)
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  const s = totalSec % 60
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+export function formatSeconds(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec < 0) return '0:00'
+  return formatDuration(sec * 1000) || '0:00'
+}
+
+export function formatSampleRate(hz?: number): string {
+  if (!hz || !Number.isFinite(hz) || hz <= 0) return ''
+  if (hz >= 1000) {
+    const khz = hz / 1000
+    return `${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`
+  }
+  return `${hz} Hz`
+}
+
+export function formatBitrate(bps?: number): string {
+  if (!bps || !Number.isFinite(bps) || bps <= 0) return ''
+  return `${Math.round(bps / 1000)} kbps`
+}
+
+export function formatChannels(channels?: number): string {
+  if (!channels || !Number.isFinite(channels) || channels <= 0) return ''
+  if (channels === 1) return '单声道'
+  if (channels === 2) return '立体声'
+  return `${channels} 声道`
+}
+
+export function formatCompactCount(n?: number): string {
+  if (!n || !Number.isFinite(n) || n <= 0) return ''
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`
+  return String(n)
+}
+
+export function thumbnailEdgeForDensity(density: 'compact' | 'comfortable' | 'large'): number {
+  switch (density) {
+    case 'compact':
+      return 240
+    case 'large':
+      return 640
+    default:
+      return 384
+  }
+}
 
 export function sortOutputs(files: OutputFile[], sort: OutputSort): OutputFile[] {
   return [...files].sort((a, b) => {
@@ -44,13 +224,29 @@ export function sortOutputs(files: OutputFile[], sort: OutputSort): OutputFile[]
     else if (sort === 'name-desc') diff = collator.compare(b.name, a.name)
     else if (sort === 'pixels-desc')
       diff = (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0)
+    else if (sort === 'duration-desc') diff = (b.durationMs ?? 0) - (a.durationMs ?? 0)
+    else if (sort === 'duration-asc') {
+      const da = a.durationMs ?? 0
+      const db = b.durationMs ?? 0
+      if (da > 0 !== db > 0) diff = da > 0 ? -1 : 1
+      else diff = da - db
+    }
     return diff || collator.compare(a.name, b.name)
   })
 }
 
 export function mapRpcSort(
   sort: OutputSort
-): 'latest' | 'oldest' | 'name-asc' | 'name-desc' | 'size-desc' | 'size-asc' | 'pixels-desc' {
+):
+  | 'latest'
+  | 'oldest'
+  | 'name-asc'
+  | 'name-desc'
+  | 'size-desc'
+  | 'size-asc'
+  | 'pixels-desc'
+  | 'duration-desc'
+  | 'duration-asc' {
   switch (sort) {
     case 'oldest':
       return 'oldest'
@@ -64,6 +260,10 @@ export function mapRpcSort(
       return 'name-desc'
     case 'pixels-desc':
       return 'pixels-desc'
+    case 'duration-desc':
+      return 'duration-desc'
+    case 'duration-asc':
+      return 'duration-asc'
     default:
       return 'latest'
   }
@@ -83,9 +283,12 @@ export function fromRpcFileItem(item: GalleryRpcFileItem): OutputFile {
     relDir: item.rel_dir,
     width: item.width,
     height: item.height,
+    durationMs: item.duration_ms || item.media_meta?.duration_ms || 0,
+    mediaMeta: item.media_meta,
     sourceFormat: item.source_format,
     positive: item.positive,
     negative: item.negative,
+    hasPrompt: item.has_prompt ?? Boolean(item.positive),
     models: item.models,
     loras: item.loras,
     sampler: item.sampler,
@@ -123,23 +326,97 @@ export async function listOutputs(fs: PluginFsApi, directory: string, allowMissi
     .filter((entry) => entry.is_dir)
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b))
-  const files: OutputFile[] = entries
-    .filter(
-      (entry) => !entry.is_dir && /\.(png|webp|jpe?g|gif|avif|bmp|mp4|webm|mov)$/i.test(entry.name)
-    )
-    .map((entry) => {
-      const path = resolvePath(directory, entry.name)
-      return {
-        id: path,
-        name: entry.name,
-        path,
-        size: entry.size,
-        modified: entry.mod_time,
-        modifiedTime: Date.parse(entry.mod_time ?? '') || 0,
-        kind: /\.(mp4|webm|mov)$/i.test(entry.name) ? 'video' : 'image'
-      }
+  const files: OutputFile[] = []
+  for (const entry of entries) {
+    if (entry.is_dir) continue
+    const kind = classifyAssetKind(entry.name)
+    if (!kind) continue
+    const path = resolvePath(directory, entry.name)
+    files.push({
+      id: path,
+      name: entry.name,
+      path,
+      size: entry.size,
+      modified: entry.mod_time,
+      modifiedTime: Date.parse(entry.mod_time ?? '') || 0,
+      kind
     })
+  }
   return { folders, files }
+}
+
+// ==================== Bounded LRU Detail & Image Preload Cache ====================
+
+const DETAIL_CACHE_MAX = 32
+const detailCache = new Map<string, GalleryRpcFileDetail>()
+
+export function detailCacheKey(path: string, modified?: string): string {
+  return `${normalizePathKey(path)}|${modified ?? ''}`
+}
+
+export function getCachedDetail(path: string, modified?: string): GalleryRpcFileDetail | undefined {
+  const key = detailCacheKey(path, modified)
+  const hit = detailCache.get(key)
+  if (!hit) return undefined
+  detailCache.delete(key)
+  detailCache.set(key, hit)
+  return hit
+}
+
+export function putCachedDetail(
+  path: string,
+  modified: string | undefined,
+  detail: GalleryRpcFileDetail
+): void {
+  const key = detailCacheKey(path, modified)
+  detailCache.delete(key)
+  detailCache.set(key, detail)
+  if (detailCache.size > DETAIL_CACHE_MAX) {
+    const oldest = detailCache.keys().next().value
+    if (oldest !== undefined) detailCache.delete(oldest)
+  }
+}
+
+export function invalidateCachedDetail(path: string): void {
+  const prefix = normalizePathKey(path) + '|'
+  for (const key of [...detailCache.keys()]) {
+    if (key.startsWith(prefix)) detailCache.delete(key)
+  }
+}
+
+const PRELOAD_MAX = 16
+const preloadedImages = new Map<string, Promise<void>>()
+
+export function preloadImageUrl(url: string): Promise<void> {
+  if (typeof Image === 'undefined' || !url) return Promise.resolve()
+  const existing = preloadedImages.get(url)
+  if (existing) {
+    preloadedImages.delete(url)
+    preloadedImages.set(url, existing)
+    return existing
+  }
+  const task = new Promise<void>((resolve) => {
+    const img = new Image()
+    img.decoding = 'async'
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img
+          .decode()
+          .then(() => resolve())
+          .catch(() => resolve())
+      } else {
+        resolve()
+      }
+    }
+    img.onerror = () => resolve()
+    img.src = url
+  })
+  preloadedImages.set(url, task)
+  if (preloadedImages.size > PRELOAD_MAX) {
+    const oldest = preloadedImages.keys().next().value
+    if (oldest !== undefined) preloadedImages.delete(oldest)
+  }
+  return task
 }
 
 /** Splits an AI prompt into clean tag chips while preserving nested () / [] / <> weights. */
@@ -334,13 +611,10 @@ export function computeMetadataDiff(
   }
 }
 
-export async function copyImageToClipboard(imageUrl: string): Promise<void> {
+export async function copyBlobImageToClipboard(blob: Blob): Promise<void> {
   if (typeof navigator === 'undefined' || !navigator.clipboard?.write) {
     throw new Error('当前环境不支持复制图片到剪贴板')
   }
-  const response = await fetch(imageUrl)
-  if (!response.ok) throw new Error(`读取图片失败（HTTP ${response.status}）`)
-  const blob = await response.blob()
   let pngBlob = blob
   if (blob.type !== 'image/png') {
     const bitmap = await createImageBitmap(blob)
@@ -362,6 +636,13 @@ export async function copyImageToClipboard(imageUrl: string): Promise<void> {
     }
   }
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
+}
+
+export async function copyImageToClipboard(imageUrl: string): Promise<void> {
+  const response = await fetch(imageUrl)
+  if (!response.ok) throw new Error(`读取图片失败（HTTP ${response.status}）`)
+  const blob = await response.blob()
+  await copyBlobImageToClipboard(blob)
 }
 
 const CUSTOM_FOLDERS_KEY = 'custom-gallery-roots'

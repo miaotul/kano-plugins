@@ -12,7 +12,7 @@ export const modelProvider: ModelProvider = {
       label: 'Checkpoints',
       icon: 'i-lucide-box',
       paths: ['models/Stable-diffusion'],
-      extensions: ['.safetensors', '.ckpt', '.pt']
+      extensions: ['.safetensors', '.ckpt', '.pt', '.gguf']
     },
     {
       id: 'lora',
@@ -35,8 +35,15 @@ export const modelProvider: ModelProvider = {
       marketTypes: ['embedding'],
       label: 'Embeddings',
       icon: 'i-lucide-text',
-      paths: ['embeddings'],
+      paths: ['embeddings', 'models/embeddings'],
       extensions: ['.safetensors', '.pt', '.bin']
+    },
+    {
+      id: 'text_encoder',
+      label: '文本编码器',
+      icon: 'i-lucide-type',
+      paths: ['models/text_encoder'],
+      extensions: ['.safetensors', '.pt', '.bin', '.gguf']
     },
     {
       id: 'controlnet',
@@ -52,7 +59,7 @@ export const modelProvider: ModelProvider = {
       label: 'Upscalers',
       icon: 'i-lucide-maximize-2',
       paths: ['models/ESRGAN', 'models/RealESRGAN', 'models/SwinIR'],
-      extensions: ['.pth', '.pt']
+      extensions: ['.pth', '.pt', '.safetensors']
     },
     {
       id: 'hypernetwork',
@@ -61,35 +68,6 @@ export const modelProvider: ModelProvider = {
       icon: 'i-lucide-network',
       paths: ['models/hypernetworks'],
       extensions: ['.pt']
-    },
-    {
-      id: 'text_encoder',
-      label: '文本编码器 (Forge)',
-      icon: 'i-lucide-type',
-      paths: ['models/text_encoder', 'models/clip'],
-      extensions: ['.safetensors', '.pt', '.bin', '.gguf']
-    },
-    {
-      id: 'unet',
-      marketTypes: ['checkpoint'],
-      label: 'UNet / 扩散模型 (Forge)',
-      icon: 'i-lucide-layers',
-      paths: ['models/unet', 'models/diffusion_models'],
-      extensions: ['.safetensors', '.pt', '.gguf']
-    },
-    {
-      id: 'adetailer',
-      label: 'ADetailer 检测模型',
-      icon: 'i-lucide-scan-face',
-      paths: ['models/adetailer'],
-      extensions: ['.pt', '.safetensors', '.onnx']
-    },
-    {
-      id: 'diffusers',
-      label: 'Diffusers',
-      icon: 'i-lucide-folder-tree',
-      paths: ['models/diffusers'],
-      extensions: []
     }
   ]
 }

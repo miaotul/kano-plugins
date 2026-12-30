@@ -10,14 +10,14 @@ import {
   shallowRef,
   watch
 } from 'vue'
-import type { PluginApi } from '@syncshio/kano-plugin-sdk'
+import type { GalleryAssetKind, PluginApi } from '@syncshio/kano-plugin-sdk'
 import {
   BreadcrumbBar,
   Button,
   ContextMenu,
   EmptyState,
-  FilterBar,
   FilterChip,
+  PageHeader,
   PageShell,
   SearchInput,
   SegmentedControl,
@@ -25,7 +25,9 @@ import {
   SkeletonCard,
   VirtualModelGrid,
   resolvePath,
-  type HostMenuItem
+  type HostMenuItem,
+  type VirtualGridContentRect,
+  type VirtualGridLayoutMetrics
 } from '@syncshio/kano-plugin-sdk/host'
 import type { GalleryRoot, GallerySource, RegisteredGalleryInstance } from './connect'
 import {
@@ -51,17 +53,22 @@ import {
 import {
   copyImageToClipboard,
   fromRpcFileItem,
+  getCachedDetail,
+  invalidateCachedDetail,
   listOutputs,
   loadCustomFolders,
   mapRpcSort,
   normalizePathKey,
+  putCachedDetail,
   resolveRevealLocation,
   saveCustomFolders,
   sortOutputs,
+  thumbnailEdgeForDensity,
   type GalleryRevealRequest,
   type OutputFile,
   type OutputSort
 } from './output-gallery'
+import { audioAudition } from './audio-player-bus'
 import GallerySidebar from './GallerySidebar.vue'
 import GalleryCard from './GalleryCard.vue'
 import GalleryDialogs, { type ActiveGalleryDialog } from './GalleryDialogs.vue'
@@ -157,12 +164,42 @@ const directory = computed(() =>
 )
 
 const names = ref('')
-const kind = ref<'all' | 'image' | 'video'>('all')
-const kinds = [
-  { value: 'all', label: '全部' },
-  { value: 'image', label: '图片' },
-  { value: 'video', label: '视频' }
-]
+const kind = ref<'all' | GalleryAssetKind>('all')
+const kindFacets = shallowRef<GalleryRpcFacetCount[]>([])
+const kindCountMap = computed(() => new Map(kindFacets.value.map((f) => [f.value, f.count])))
+
+const hasDocumentAssets = computed(() => {
+  if (kind.value === 'document') return true
+  if (rpcAvailable.value) return (kindCountMap.value.get('document') ?? 0) > 0
+  return files.value.some((f) => f.kind === 'document')
+})
+
+const hasDurationAssets = computed(() => {
+  if (kind.value === 'video' || kind.value === 'audio') return true
+  if (rpcAvailable.value) {
+    return (kindCountMap.value.get('video') ?? 0) > 0 || (kindCountMap.value.get('audio') ?? 0) > 0
+  }
+  return files.value.some((f) => f.kind === 'video' || f.kind === 'audio')
+})
+
+const kinds = computed(() => {
+  const options: Array<{ value: 'all' | GalleryAssetKind; label: string }> = [
+    { value: 'all', label: '全部' },
+    { value: 'image', label: '图片' },
+    { value: 'video', label: '视频' },
+    { value: 'audio', label: '音频' },
+    { value: 'model3d', label: '3D' }
+  ]
+  if (hasDocumentAssets.value) {
+    options.push({ value: 'document', label: '文本' })
+  }
+  return options
+})
+
+const showOrientationFilter = computed(
+  () => kind.value === 'all' || kind.value === 'image' || kind.value === 'video'
+)
+
 const sourceFormat = ref<'all' | 'comfyui' | 'sd-webui' | 'novelai' | 'with-workflow' | 'none'>(
   'all'
 )
@@ -207,15 +244,24 @@ const fitModes = [
   { value: 'contain', label: '适应', icon: 'i-lucide-maximize-2' }
 ]
 const sort = ref<OutputSort>('latest')
-const sorts = [
-  { label: '最新修改', value: 'latest' },
-  { label: '最早修改', value: 'oldest' },
-  { label: '文件大小（大→小）', value: 'size' },
-  { label: '文件大小（小→大）', value: 'size-asc' },
-  { label: '文件名（A→Z）', value: 'name' },
-  { label: '文件名（Z→A）', value: 'name-desc' },
-  { label: '分辨率（高→低）', value: 'pixels-desc' }
-]
+const sorts = computed(() => {
+  const base: Array<{ label: string; value: OutputSort }> = [
+    { label: '最新修改', value: 'latest' },
+    { label: '最早修改', value: 'oldest' },
+    { label: '文件大小（大→小）', value: 'size' },
+    { label: '文件大小（小→大）', value: 'size-asc' },
+    { label: '文件名（A→Z）', value: 'name' },
+    { label: '文件名（Z→A）', value: 'name-desc' },
+    { label: '分辨率（高→低）', value: 'pixels-desc' }
+  ]
+  if (hasDurationAssets.value) {
+    base.push(
+      { label: '时长（长→短）', value: 'duration-desc' },
+      { label: '时长（短→长）', value: 'duration-asc' }
+    )
+  }
+  return base
+})
 
 const crumbs = computed(() => {
   const rootItem = roots.value.find((item) => item.path === root.value) ?? {
@@ -232,8 +278,11 @@ const crumbs = computed(() => {
 })
 
 const gridBlock = ref<HTMLElement>()
+const gridWrap = ref<HTMLElement>()
 const gridRef = ref<{
   scrollToIndex?: (index: number, align?: 'auto' | 'center' | 'start' | 'end') => void
+  getLayoutMetrics?: () => VirtualGridLayoutMetrics
+  getIndicesInRect?: (rect: VirtualGridContentRect) => number[]
 }>()
 const scrollElement = computed(() => {
   const el = gridBlock.value
@@ -260,6 +309,9 @@ const loaded = ref(false)
 const showInitialSkeleton = ref(false)
 const error = ref('')
 const pageError = ref('')
+
+// Per-path cover revision counter for instant 3D thumbnail cache refresh after capture.
+const coverRevisions = ref<Record<string, number>>({})
 
 // Facets & tags
 const facetTotal = ref(0)
@@ -301,7 +353,7 @@ const samplerSelectOptions = computed(() => {
   return list
 })
 
-// ==================== Filtering (Fallback + RPC Active Count) ====================
+// ==================== Filtering ====================
 const advancedFilterCount = computed(() => {
   let n = 0
   if (sourceFormat.value !== 'all') n++
@@ -318,7 +370,6 @@ const filtered = computed(
   () => Boolean(names.value.trim()) || kind.value !== 'all' || advancedFilterCount.value > 0
 )
 
-// In fallback FS mode we sort and filter in-memory; in RPC mode SQLite returns sorted & filtered pages.
 const sortedFiles = computed(() =>
   rpcAvailable.value ? files.value : sortOutputs(files.value, sort.value)
 )
@@ -349,9 +400,14 @@ const chosenImageItems = computed(() =>
 )
 
 watch(visibleFiles, (rows) => {
-  if (!chosen.value.size) return
-  const visible = new Set(rows.map((row) => row.path))
-  chosen.value = new Set([...chosen.value].filter((path) => visible.has(path)))
+  if (chosen.value.size) {
+    const visible = new Set(rows.map((row) => row.path))
+    chosen.value = new Set([...chosen.value].filter((path) => visible.has(path)))
+  }
+  // If user is currently marquee-dragging and loadMore appended new rows, immediately include them.
+  if (marquee.value && activeMarqueePointer) {
+    updateMarqueeSelection(activeMarqueePointer.clientX, activeMarqueePointer.clientY)
+  }
 })
 
 function toggleBatch() {
@@ -378,12 +434,19 @@ function toggleSelectFile(item: OutputFile, event?: MouseEvent) {
   chosen.value = next
 }
 
+let suppressNextCardClick = false
+
 function openFile(item: OutputFile, event?: MouseEvent) {
+  if (suppressNextCardClick) {
+    suppressNextCardClick = false
+    return
+  }
   if (removing.value) return
   if (batch.value || event?.ctrlKey || event?.metaKey || event?.shiftKey) {
     toggleSelectFile(item, event)
     return
   }
+  audioAudition.stop()
   selected.value = item.path
 }
 
@@ -395,7 +458,7 @@ function invertSelection() {
   chosen.value = next
 }
 
-// ==================== Marquee Drag Selection & Grid Arrow Navigation ====================
+// ==================== Virtual-Aware Marquee Selection & Edge Auto-Scroll (Issue #42) ====================
 const marquee = shallowRef<{
   startX: number
   startY: number
@@ -407,46 +470,62 @@ const marquee = shallowRef<{
   baseSelection: Set<string>
 } | null>(null)
 
-function onGridPointerDown(event: PointerEvent) {
-  if (event.button !== 0 || !event.isPrimary) return
-  const target = event.target as HTMLElement | null
-  // Start marquee only when clicking empty grid space or holding Shift/Alt on the grid.
-  if (target?.closest('button, input, a, [role="menu"]')) return
-  const host = gridBlock.value
-  if (!host) return
-  const rect = host.getBoundingClientRect()
-  const sx = event.clientX - rect.left
-  const sy = event.clientY - rect.top
-  marquee.value = {
-    startX: sx,
-    startY: sy,
-    x: sx,
-    y: sy,
-    width: 0,
-    height: 0,
-    additive: event.shiftKey || event.ctrlKey || event.metaKey,
-    baseSelection: new Set(chosen.value)
-  }
-  const onMove = (moveEvent: PointerEvent) => {
-    const state = marquee.value
-    if (!state || !gridBlock.value) return
-    const box = gridBlock.value.getBoundingClientRect()
-    const cx = Math.max(0, Math.min(box.width, moveEvent.clientX - box.left))
-    const cy = Math.max(0, Math.min(box.height, moveEvent.clientY - box.top))
-    const left = Math.min(state.startX, cx)
-    const top = Math.min(state.startY, cy)
-    const width = Math.abs(cx - state.startX)
-    const height = Math.abs(cy - state.startY)
-    marquee.value = { ...state, x: left, y: top, width, height }
-    if (width < 6 && height < 6) return
-    const selRect = {
-      left: box.left + left,
-      right: box.left + left + width,
-      top: box.top + top,
-      bottom: box.top + top + height
+let activeMarqueePointer: { clientX: number; clientY: number } | null = null
+let marqueeRafId = 0
+let marqueeMoved = false
+let cleanupMarqueeListeners: (() => void) | null = null
+
+function updateMarqueeSelection(clientX: number, clientY: number) {
+  const state = marquee.value
+  const block = gridBlock.value
+  if (!state || !block) return
+
+  const blockRect = block.getBoundingClientRect()
+  const blockLeft = Number.isFinite(blockRect.left) ? blockRect.left : 0
+  const blockTop = Number.isFinite(blockRect.top) ? blockRect.top : 0
+  const maxWidth = block.clientWidth || blockRect.width || 0
+  const maxHeight = block.scrollHeight || blockRect.height || 0
+  const cx = Math.max(0, Math.min(maxWidth, clientX - blockLeft))
+  const cy = Math.max(0, Math.min(maxHeight, clientY - blockTop))
+  const left = Math.min(state.startX, cx)
+  const top = Math.min(state.startY, cy)
+  const width = Math.abs(cx - state.startX)
+  const height = Math.abs(cy - state.startY)
+  marquee.value = { ...state, x: left, y: top, width, height }
+
+  if (width < 6 && height < 6) return
+  marqueeMoved = true
+
+  const next = state.additive ? new Set(state.baseSelection) : new Set<string>()
+  const wrap = gridWrap.value
+  const getIndices = gridRef.value?.getIndicesInRect
+
+  if (typeof getIndices === 'function' && wrap) {
+    const wrapRect = wrap.getBoundingClientRect()
+    const wrapLeft = Number.isFinite(wrapRect.left) ? wrapRect.left : blockLeft
+    const wrapTop = Number.isFinite(wrapRect.top) ? wrapRect.top : blockTop
+    const offsetX = wrapLeft - blockLeft
+    const offsetY = wrapTop - blockTop
+    const indices = getIndices({
+      left: left - offsetX,
+      top: top - offsetY,
+      right: left + width - offsetX,
+      bottom: top + height - offsetY
+    })
+    const rows = visibleFiles.value
+    for (const idx of indices) {
+      const entry = rows[idx]
+      if (entry) next.add(entry.path)
     }
-    const next = state.additive ? new Set(state.baseSelection) : new Set<string>()
-    const cards = gridBlock.value.querySelectorAll<HTMLElement>('[data-gallery-path]')
+  } else {
+    // Fallback when running against a stub without geometric queries.
+    const selRect = {
+      left: blockLeft + left,
+      right: blockLeft + left + width,
+      top: blockTop + top,
+      bottom: blockTop + top + height
+    }
+    const cards = block.querySelectorAll<HTMLElement>('[data-gallery-path]')
     for (const card of cards) {
       const cardRect = card.getBoundingClientRect()
       const intersects =
@@ -457,19 +536,128 @@ function onGridPointerDown(event: PointerEvent) {
       const path = card.dataset.galleryPath
       if (intersects && path) next.add(path)
     }
-    chosen.value = next
-    if (next.size > 0) batch.value = true
   }
-  const onUp = () => {
-    marquee.value = null
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-  }
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
+
+  chosen.value = next
+  if (next.size > 0) batch.value = true
 }
 
-function onGridKeydown(event: KeyboardEvent) {
+function stopMarquee() {
+  if (marqueeRafId) {
+    cancelAnimationFrame(marqueeRafId)
+    marqueeRafId = 0
+  }
+  if (cleanupMarqueeListeners) {
+    cleanupMarqueeListeners()
+    cleanupMarqueeListeners = null
+  }
+  if (marqueeMoved) {
+    suppressNextCardClick = true
+    setTimeout(() => {
+      suppressNextCardClick = false
+    }, 0)
+  }
+  marqueeMoved = false
+  activeMarqueePointer = null
+  marquee.value = null
+}
+
+function startAutoScrollLoop() {
+  if (marqueeRafId || typeof requestAnimationFrame === 'undefined') return
+  const EDGE_PX = 52
+
+  const step = () => {
+    marqueeRafId = 0
+    if (!marquee.value || !activeMarqueePointer) return
+    const scroller = scrollElement.value
+    if (scroller) {
+      const rect = scroller.getBoundingClientRect()
+      const { clientX, clientY } = activeMarqueePointer
+      let delta = 0
+      if (clientY > rect.bottom - EDGE_PX) {
+        const ratio = Math.min(1, (clientY - (rect.bottom - EDGE_PX)) / EDGE_PX)
+        delta = Math.ceil(6 + ratio * 22)
+      } else if (clientY < rect.top + EDGE_PX) {
+        const ratio = Math.min(1, (rect.top + EDGE_PX - clientY) / EDGE_PX)
+        delta = -Math.ceil(6 + ratio * 22)
+      }
+      if (delta !== 0) {
+        const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+        const nextTop = Math.max(0, Math.min(maxTop, scroller.scrollTop + delta))
+        if (nextTop !== scroller.scrollTop) {
+          scroller.scrollTop = nextTop
+          updateMarqueeSelection(clientX, clientY)
+        }
+        // Trigger next batch early when drag-scrolling close to bottom.
+        if (
+          delta > 0 &&
+          hasMore.value &&
+          !loadingMore.value &&
+          scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 280
+        ) {
+          void loadMore()
+        }
+      }
+    }
+    if (marquee.value) {
+      marqueeRafId = requestAnimationFrame(step)
+    }
+  }
+  marqueeRafId = requestAnimationFrame(step)
+}
+
+function onGridPointerDown(event: PointerEvent) {
+  if (event.button !== 0 || !event.isPrimary) return
+  const target = event.target as HTMLElement | null
+  // Start marquee on empty grid area or anywhere inside the grid while in batch mode (except controls).
+  if (target?.closest('input, a, [role="menu"]')) return
+  if (!batch.value && target?.closest('button')) return
+  if (
+    batch.value &&
+    target?.closest('button.favorite-card-btn, [aria-label*="选中"], [aria-label*="试听"]')
+  ) {
+    return
+  }
+  const block = gridBlock.value
+  if (!block) return
+
+  stopMarquee()
+  const rect = block.getBoundingClientRect()
+  const sx = event.clientX - rect.left
+  const sy = event.clientY - rect.top
+  marqueeMoved = false
+  activeMarqueePointer = { clientX: event.clientX, clientY: event.clientY }
+  marquee.value = {
+    startX: sx,
+    startY: sy,
+    x: sx,
+    y: sy,
+    width: 0,
+    height: 0,
+    additive: event.shiftKey || event.ctrlKey || event.metaKey,
+    baseSelection: new Set(chosen.value)
+  }
+
+  const onMove = (moveEvent: PointerEvent) => {
+    activeMarqueePointer = { clientX: moveEvent.clientX, clientY: moveEvent.clientY }
+    updateMarqueeSelection(moveEvent.clientX, moveEvent.clientY)
+    startAutoScrollLoop()
+  }
+  const onEnd = () => stopMarquee()
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onEnd)
+  window.addEventListener('pointercancel', onEnd)
+  window.addEventListener('blur', onEnd)
+  cleanupMarqueeListeners = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onEnd)
+    window.removeEventListener('pointercancel', onEnd)
+    window.removeEventListener('blur', onEnd)
+  }
+}
+
+async function onGridKeydown(event: KeyboardEvent) {
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   const host = gridBlock.value
   const activeEl = document.activeElement as HTMLElement | null
@@ -477,8 +665,13 @@ function onGridKeydown(event: KeyboardEvent) {
   if (!host || !currentCard) return
   const currentIdx = Number(currentCard.dataset.virtualIndex)
   if (!Number.isFinite(currentIdx)) return
-  const width = host.clientWidth || 1
-  const cols = Math.max(1, Math.floor((width + 12) / (minCardWidth.value + 12)))
+
+  const metrics = gridRef.value?.getLayoutMetrics?.()
+  const cols =
+    metrics?.columns && metrics.columns > 0
+      ? metrics.columns
+      : Math.max(1, Math.floor(((host.clientWidth || 1) + 12) / (minCardWidth.value + 12)))
+
   let nextIdx = currentIdx
   if (event.key === 'ArrowRight') nextIdx = Math.min(visibleFiles.value.length - 1, currentIdx + 1)
   else if (event.key === 'ArrowLeft') nextIdx = Math.max(0, currentIdx - 1)
@@ -486,12 +679,15 @@ function onGridKeydown(event: KeyboardEvent) {
     nextIdx = Math.min(visibleFiles.value.length - 1, currentIdx + cols)
   else if (event.key === 'ArrowUp') nextIdx = Math.max(0, currentIdx - cols)
   if (nextIdx === currentIdx) return
+
   event.preventDefault()
+  gridRef.value?.scrollToIndex?.(nextIdx, 'auto')
+  await nextTick()
   const target = host.querySelector<HTMLElement>(
     `[data-virtual-index="${nextIdx}"] button:not(:disabled)`
   )
   target?.focus({ preventScroll: false })
-  target?.scrollIntoView({ block: 'nearest' })
+  target?.scrollIntoView?.({ block: 'nearest' })
 }
 
 // ==================== Right-Click Context Menu ====================
@@ -508,7 +704,15 @@ function closeContextMenu() {
 const contextMenuItems = computed<HostMenuItem[]>(() => {
   const item = contextMenu.value?.item
   if (!item) return []
-  const items: HostMenuItem[] = [{ id: 'view', label: '查看大图', icon: 'i-lucide-eye' }]
+  const items: HostMenuItem[] = [{ id: 'view', label: '查看预览', icon: 'i-lucide-eye' }]
+  if (item.kind === 'audio') {
+    const isPlaying = audioAudition.state.path === item.path && audioAudition.state.playing
+    items.push({
+      id: 'audition',
+      label: isPlaying ? '暂停试听' : '快捷试听',
+      icon: isPlaying ? 'i-lucide-pause' : 'i-lucide-play'
+    })
+  }
   if (rpcAvailable.value) {
     items.push(
       {
@@ -523,7 +727,7 @@ const contextMenuItems = computed<HostMenuItem[]>(() => {
   if (item.kind === 'image') {
     copyOrCompare.push({ id: 'copy-image', label: '复制图片', icon: 'i-lucide-clipboard-copy' })
   }
-  if (item.positive) {
+  if (item.positive || item.hasPrompt) {
     copyOrCompare.push({ id: 'copy-prompt', label: '复制正向提示词', icon: 'i-lucide-copy' })
   }
   if (item.kind === 'image') {
@@ -568,7 +772,11 @@ function handleContextMenuSelect(menuItem: HostMenuItem) {
   if (!target) return
   switch (menuItem.id) {
     case 'view':
+      audioAudition.stop()
       selected.value = target.path
+      break
+    case 'audition':
+      audioAudition.toggle(target.path, props.api.fs.mediaFileUrl(target.path, target.modified))
       break
     case 'favorite':
       void toggleFavoriteItem(target)
@@ -645,12 +853,49 @@ function sourceForFile(target: OutputFile): GallerySource {
   return props.source
 }
 
+// ==================== Thumbnail & Media URL Helpers ====================
+const cardThumbnailEdge = computed(() => thumbnailEdgeForDensity(density.value))
+
+function cardThumbnailUrl(item: OutputFile): string {
+  if (item.kind === 'audio' || item.kind === 'document') return ''
+  const rev = item.kind === 'model3d' ? coverRevisions.value[item.path] : undefined
+  return props.api.fs.mediaFileUrl(item.path, item.modified, 'thumbnail', {
+    edge: cardThumbnailEdge.value,
+    ...(rev ? { rev } : {})
+  })
+}
+
+function cardMediaUrl(item: OutputFile): string | undefined {
+  if (item.kind !== 'audio') return undefined
+  return props.api.fs.mediaFileUrl(item.path, item.modified)
+}
+
+function handleCoverSaved(path: string) {
+  coverRevisions.value = {
+    ...coverRevisions.value,
+    [path]: (coverRevisions.value[path] ?? 0) + 1
+  }
+}
+
 // ==================== Lifecycle & Request Generation ====================
 const INITIAL_SKELETON_DELAY_MS = 180
 const isActive = ref(true)
 const rootsReady = ref(false)
 const pendingReveal = shallowRef<GalleryRevealRequest | null>(null)
 let generation = 0
+let facetGeneration = 0
+let requestedFacetScope = ''
+const facetScope = computed(() =>
+  JSON.stringify([
+    props.instanceId,
+    activeScanRoots.value,
+    allRootsSelected.value,
+    directory.value,
+    browseMode.value
+  ])
+)
+let activeScanCount = 0
+let refreshingGallery = false
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 let skeletonTimer: ReturnType<typeof setTimeout> | undefined
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
@@ -706,6 +951,10 @@ function sameFileList(prev: readonly OutputFile[], next: readonly OutputFile[]):
       a.size !== b.size ||
       a.favorite !== b.favorite ||
       a.name !== b.name ||
+      a.kind !== b.kind ||
+      a.durationMs !== b.durationMs ||
+      a.mediaMeta?.fps !== b.mediaMeta?.fps ||
+      a.hasWorkflow !== b.hasWorkflow ||
       (a.tagIds?.join(',') ?? '') !== (b.tagIds?.join(',') ?? '')
     ) {
       return false
@@ -736,7 +985,10 @@ function sameFolderList(
 
 onBeforeUnmount(() => {
   generation++
+  facetGeneration++
   rootsRequest++
+  stopMarquee()
+  audioAudition.stop()
   if (searchTimer) clearTimeout(searchTimer)
   if (highlightTimer) clearTimeout(highlightTimer)
   clearInitialSkeleton()
@@ -768,6 +1020,8 @@ onMounted(() => {
 
 onDeactivated(() => {
   isActive.value = false
+  stopMarquee()
+  audioAudition.stop()
   savedScrollTop = scrollElement.value?.scrollTop ?? 0
   closeContextMenu()
   if (searchTimer) {
@@ -808,6 +1062,7 @@ function revealMatchedFile(match: OutputFile, matchedIndex: number) {
   revealNeedsScan = false
   revealLoadMoreAttempts = 0
   batch.value = false
+  audioAudition.stop()
   selected.value = match.path
   highlightedPath.value = match.path
   if (highlightTimer) clearTimeout(highlightTimer)
@@ -877,7 +1132,7 @@ async function tryResolvePendingReveal(options?: {
     }
     if (pendingReveal.value?.seq === req.seq) {
       pendingReveal.value = null
-      toast.value?.info('未找到目标图片', '文件可能已被移动或删除')
+      toast.value?.info('未找到目标资产', '文件可能已被移动或删除')
     }
     return
   }
@@ -1018,19 +1273,31 @@ async function ensureScanned(
   const needsScan =
     force || options?.incremental || targetRoots.some((r) => !scannedRoots.has(normalizePathKey(r)))
   if (!needsScan) return undefined
-  if (!options?.silent) scanning.value = true
+  if (!options?.silent) {
+    activeScanCount++
+    scanning.value = true
+  }
   try {
     const result = await galleryScan(props.api, targetRoots, force)
     if (currentGen !== generation) return undefined
     for (const r of targetRoots) scannedRoots.add(normalizePathKey(r))
     return result
   } finally {
-    if (!options?.silent && currentGen === generation) scanning.value = false
+    if (!options?.silent) {
+      activeScanCount = Math.max(0, activeScanCount - 1)
+      scanning.value = activeScanCount > 0
+    }
   }
 }
 
-async function refreshTreeAndFacets(currentGen: number) {
+async function refreshTreeAndFacets(reuseScope = false) {
   if (!rpcAvailable.value) return
+  // List filters do not affect directory or facet counts. Keep an in-flight
+  // request for the same scope, but never apply results from a previous one.
+  const scope = facetScope.value
+  if (reuseScope && requestedFacetScope === scope) return
+  requestedFacetScope = scope
+  const request = ++facetGeneration
   const scanRoots = activeScanRoots.value
   if (!scanRoots.length) {
     treeFolders.value = []
@@ -1045,16 +1312,22 @@ async function refreshTreeAndFacets(currentGen: number) {
         ? galleryTree(props.api, root.value)
         : Promise.resolve([])
     ])
-    if (currentGen !== generation) return
+    if (request !== facetGeneration) return
+    if (scope !== facetScope.value) {
+      requestedFacetScope = ''
+      return
+    }
     facetTotal.value = facetsRes.total
     favoriteCount.value = facetsRes.favorite_count
     workflowCount.value = facetsRes.workflow_count
+    kindFacets.value = facetsRes.kinds ?? []
     modelFacets.value = facetsRes.models ?? []
     loraFacets.value = facetsRes.loras ?? []
     samplerFacets.value = facetsRes.samplers ?? []
     tags.value = facetsRes.tags ?? []
     treeFolders.value = treeRes
   } catch {
+    if (request === facetGeneration) requestedFacetScope = ''
     /* Non-fatal metadata facet failure; primary grid still displays. */
   }
 }
@@ -1070,13 +1343,14 @@ function buildRpcQuery(offset = 0) {
     source_format: sourceFormat.value,
     model: modelFilter.value !== ALL_FILTER ? modelFilter.value : undefined,
     sampler: samplerFilter.value !== ALL_FILTER ? samplerFilter.value : undefined,
-    orientation: orientation.value,
+    orientation: showOrientationFilter.value ? orientation.value : 'all',
     favorite_only: favoriteOnly.value,
     tag_ids: selectedTagIds.value.length ? selectedTagIds.value : undefined,
     date_range: dateRange.value,
     sort: mapRpcSort(sort.value),
     limit: PAGE_SIZE,
-    offset
+    offset,
+    lightweight: true
   }
 }
 
@@ -1086,6 +1360,7 @@ async function refresh(options?: {
   silent?: boolean
   incrementalScan?: boolean
   resetScroll?: boolean
+  skipFacets?: boolean
 }) {
   const request = ++generation
   const forceScan = options?.forceScan ?? false
@@ -1149,8 +1424,6 @@ async function refresh(options?: {
       scanRoots.some((r) => !scannedRoots.has(normalizePathKey(r)))
 
     if (needsInitialScan && !loaded.value) {
-      // Paint from existing SQLite index immediately while incremental disk scan runs in parallel
-      // so already-indexed galleries open instantaneously without flashing skeletons.
       const scanPromise = ensureScanned(scanRoots, false, request, { silent: true })
       const cached = await galleryQuery(props.api, buildRpcQuery(0))
       if (request !== generation) return
@@ -1166,7 +1439,7 @@ async function refresh(options?: {
         clearInitialSkeleton()
         if (!silent) loading.value = false
         if (options?.resetScroll && scrollElement.value) scrollElement.value.scrollTop = 0
-        void refreshTreeAndFacets(request)
+        void refreshTreeAndFacets(options?.skipFacets)
         if (pendingReveal.value) {
           void tryResolvePendingReveal({ allowScan: false, waitingForScan: true })
         }
@@ -1182,7 +1455,7 @@ async function refresh(options?: {
           if (!sameFolderList(folders.value, freshFolders)) folders.value = freshFolders
           totalMatched.value = fresh.total
           hasMore.value = fresh.has_more
-          void refreshTreeAndFacets(request)
+          void refreshTreeAndFacets()
         }
         if (pendingReveal.value) {
           void tryResolvePendingReveal({ allowScan: false, waitingForScan: false })
@@ -1190,7 +1463,6 @@ async function refresh(options?: {
         return
       }
 
-      // First-ever scan on an empty index: finish scanning before marking loaded.
       await scanPromise
       if (request !== generation) return
     } else {
@@ -1212,7 +1484,7 @@ async function refresh(options?: {
     loaded.value = true
     clearInitialSkeleton()
     if (options?.resetScroll && scrollElement.value) scrollElement.value.scrollTop = 0
-    void refreshTreeAndFacets(request)
+    void refreshTreeAndFacets(options?.skipFacets)
     if (pendingReveal.value) {
       const didScan = Boolean(forceScan || options?.incrementalScan || needsInitialScan)
       void tryResolvePendingReveal({ allowScan: !didScan, waitingForScan: false })
@@ -1247,8 +1519,19 @@ async function loadMore() {
   }
 }
 
-function refreshGallery(force = false) {
-  void refreshRoots().then(() => refresh({ forceScan: force, keepData: true }))
+async function refreshGallery(force = false) {
+  if (refreshingGallery || loading.value || scanning.value || removing.value) return
+  refreshingGallery = true
+  try {
+    await refreshRoots()
+    await refresh({
+      forceScan: force,
+      incrementalScan: !force,
+      keepData: true
+    })
+  } finally {
+    refreshingGallery = false
+  }
 }
 
 // ==================== Watchers ====================
@@ -1299,6 +1582,7 @@ watch(
 watch(
   [() => props.instanceId, root, allRootsSelected],
   () => {
+    stopMarquee()
     parts.value = []
     clearFilters()
     selected.value = ''
@@ -1309,6 +1593,7 @@ watch(
 watch(
   [() => props.instanceId, directory, allRootsSelected, browseMode],
   ([nextInstanceId]) => {
+    stopMarquee()
     selected.value = ''
     batch.value = false
     removing.value = false
@@ -1321,8 +1606,6 @@ watch(
       loaded.value = false
       void refresh({ resetScroll: true })
     } else {
-      // Keep the grid mounted when switching subfolders, roots, or browse mode so the view
-      // swaps seamlessly without flashing skeleton placeholders or re-mounting thumbnails.
       void refresh({ keepData: true, resetScroll: true })
     }
   },
@@ -1332,14 +1615,14 @@ watch(
 watch(
   [kind, sourceFormat, orientation, dateRange, modelFilter, samplerFilter, favoriteOnly, sort],
   () => {
-    if (rpcAvailable.value && loaded.value) void refresh({ keepData: true })
+    if (rpcAvailable.value && loaded.value) void refresh({ keepData: true, skipFacets: true })
   }
 )
 
 watch(
   () => selectedTagIds.value.join(','),
   () => {
-    if (rpcAvailable.value && loaded.value) void refresh({ keepData: true })
+    if (rpcAvailable.value && loaded.value) void refresh({ keepData: true, skipFacets: true })
   }
 )
 
@@ -1347,7 +1630,7 @@ watch(names, () => {
   if (!rpcAvailable.value || !loaded.value || pendingReveal.value) return
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
-    void refresh({ keepData: true })
+    void refresh({ keepData: true, skipFacets: true })
   }, 180)
 })
 
@@ -1423,8 +1706,8 @@ async function toggleFavoriteItem(item: OutputFile) {
   const next = !item.favorite
   try {
     await gallerySetFavorite(props.api, [item.path], next)
+    invalidateCachedDetail(item.path)
     patchLocalFile({ path: item.path, favorite: next })
-    favoriteCount.value = Math.max(0, favoriteCount.value + (next ? 1 : -1))
     if (favoriteOnly.value && !next) {
       files.value = files.value.filter((f) => f.path !== item.path)
       totalMatched.value = Math.max(0, totalMatched.value - 1)
@@ -1440,17 +1723,22 @@ async function batchSetFavorite(favorite: boolean) {
   try {
     await gallerySetFavorite(props.api, paths, favorite)
     const set = new Set(paths)
+    for (const p of paths) invalidateCachedDetail(p)
     files.value = files.value.map((f) => (set.has(f.path) ? { ...f, favorite } : f))
     toast.value?.success(
-      favorite ? `已收藏 ${paths.length} 个文件` : `已取消收藏 ${paths.length} 个文件`
+      favorite ? `已收藏 ${paths.length} 个资产` : `已取消收藏 ${paths.length} 个资产`
     )
-    void refreshTreeAndFacets(generation)
+    void refreshTreeAndFacets()
   } catch (reason) {
     toast.value?.exception('批量更新收藏失败', reason)
   }
 }
 
 function patchLocalFile(patch: Partial<OutputFile> & { path: string }) {
+  const prev = files.value.find((f) => f.path === patch.path)
+  if (prev && typeof patch.favorite === 'boolean' && patch.favorite !== prev.favorite) {
+    favoriteCount.value = Math.max(0, favoriteCount.value + (patch.favorite ? 1 : -1))
+  }
   files.value = files.value.map((f) => (f.path === patch.path ? { ...f, ...patch } : f))
 }
 
@@ -1525,7 +1813,7 @@ async function handleQuickCreateTag(payload: { name: string; color: GalleryRpcTa
 async function handleDeleteTag(tag: GalleryRpcTag) {
   const confirmed = await props.api.ui.confirm({
     title: `删除标签「${tag.name}」？`,
-    message: '仅移除该标签与图片的关联，不会删除任何图片文件。',
+    message: '仅移除该标签与资产的关联，不会删除任何本地文件。',
     type: 'danger',
     confirmText: '删除标签'
   })
@@ -1568,6 +1856,7 @@ async function handleAssignTags(payload: {
     await galleryTagFiles(props.api, payload.paths, payload.addTagIds, payload.removeTagIds)
     const pathSet = new Set(payload.paths)
     const removeSet = new Set(payload.removeTagIds)
+    for (const p of payload.paths) invalidateCachedDetail(p)
     files.value = files.value.map((f) => {
       if (!pathSet.has(f.path)) return f
       const next = new Set((f.tagIds ?? []).filter((id) => !removeSet.has(id)))
@@ -1606,6 +1895,7 @@ async function handleMoveFiles(payload: { paths: string[]; targetDir: string; co
       root.value || undefined
     )
     activeDialog.value = null
+    for (const m of res.moved) invalidateCachedDetail(m.from)
     if (res.moved.length) {
       toast.value?.success(
         payload.copy ? `已复制 ${res.moved.length} 个文件` : `已移动 ${res.moved.length} 个文件`,
@@ -1631,6 +1921,7 @@ async function handleRenameFile(payload: { path: string; newName: string }) {
   try {
     const res = await galleryRenameFile(props.api, payload.path, payload.newName)
     activeDialog.value = null
+    invalidateCachedDetail(payload.path)
     const wasSelected = selected.value === payload.path
     files.value = files.value.map((f) =>
       f.path === payload.path ? { ...f, id: res.path, path: res.path, name: payload.newName } : f
@@ -1654,7 +1945,7 @@ async function trashSelected() {
     if (
       !(await api.ui.confirm({
         title: '将选中的文件移至回收站？',
-        message: '选中的 ' + paths.length + ' 个输出文件将从此目录移除。',
+        message: '选中的 ' + paths.length + ' 个资产文件将从此目录移除。',
         type: 'danger',
         confirmText: '移至回收站'
       })) ||
@@ -1683,6 +1974,7 @@ async function trashSelected() {
       }
     }
     if (current !== generation) return
+    for (const p of successful) invalidateCachedDetail(p)
     files.value = files.value.filter((f) => !successful.has(f.path))
     totalMatched.value = Math.max(0, totalMatched.value - successful.size)
     const remaining = new Set(chosen.value)
@@ -1693,12 +1985,23 @@ async function trashSelected() {
     } else {
       batch.value = false
     }
-    void refreshTreeAndFacets(current)
+    void refreshTreeAndFacets()
   } catch (reason) {
     if (current === generation) error.value = String(reason)
   } finally {
     if (current === generation) removing.value = false
   }
+}
+
+function setCompareA(item: OutputFile) {
+  if (item.kind !== 'image') return
+  comparePin.value = item
+  toast.value?.info('已设为对比 A', item.name)
+}
+
+function compareWithPinnedA(item: OutputFile) {
+  if (item.kind !== 'image' || !comparePin.value || comparePin.value.path === item.path) return
+  comparePair.value = [comparePin.value, item]
 }
 
 function pinOrCompare(item: OutputFile) {
@@ -1739,12 +2042,13 @@ function move(delta: number) {
 
 function removed(path: string) {
   const curIdx = index.value
+  invalidateCachedDetail(path)
   files.value = files.value.filter((item) => item.path !== path)
   totalMatched.value = Math.max(0, totalMatched.value - 1)
   if (selected.value === path) {
     selected.value = visibleFiles.value[curIdx]?.path ?? visibleFiles.value[curIdx - 1]?.path ?? ''
   }
-  void refreshTreeAndFacets(generation)
+  void refreshTreeAndFacets()
 }
 
 async function openCurrentFolder() {
@@ -1769,9 +2073,21 @@ async function contextCopyImage(item: OutputFile) {
 
 async function contextCopyPrompt(item: OutputFile) {
   closeContextMenu()
-  if (!item.positive) return
+  let promptText = item.positive
+  if (!promptText && rpcAvailable.value) {
+    try {
+      const cached = getCachedDetail(item.path, item.modified)
+      const detail = cached ?? (await galleryGetDetail(props.api, item.path))
+      if (!cached) putCachedDetail(item.path, item.modified, detail)
+      promptText = detail.metadata.positive || detail.file.positive
+    } catch (reason) {
+      toast.value?.exception('读取提示词失败', reason)
+      return
+    }
+  }
+  if (!promptText) return
   try {
-    await navigator.clipboard.writeText(item.positive)
+    await navigator.clipboard.writeText(promptText)
     toast.value?.success('已复制正向提示词')
   } catch (reason) {
     toast.value?.exception('复制失败', reason)
@@ -1815,73 +2131,106 @@ async function contextTrashOne(item: OutputFile) {
 const minCardWidth = computed(() =>
   density.value === 'compact' ? 144 : density.value === 'large' ? 300 : 220
 )
-const showSidebar = computed(
-  () => sidebarOpen.value && (rpcAvailable.value || props.globalMode || roots.value.length > 1)
+const hasSidebar = computed(() => rpcAvailable.value || props.globalMode || roots.value.length > 1)
+const showRootSelector = computed(
+  () =>
+    extraRoots.value.length > 0 ||
+    customRoots.value.length > 0 ||
+    (props.globalMode && roots.value.length > 1)
+)
+const showScopeRow = computed(
+  () =>
+    showRootSelector.value ||
+    (!allRootsSelected.value && Boolean(root.value)) ||
+    (rpcAvailable.value && !allRootsSelected.value)
 )
 </script>
 
 <template>
   <div class="flex h-full min-h-0 w-full min-w-0 overflow-hidden">
-    <!-- 左侧固定导航栏（独立滚动，不随右侧图库网格滚动） -->
-    <GallerySidebar
-      v-if="showSidebar"
-      class="hidden md:flex"
-      :global-mode="globalMode"
-      :roots="roots"
-      :custom-roots="customRoots"
-      :active-root="root"
-      :all-roots-selected="allRootsSelected"
-      :active-dir="directory"
-      :tree-folders="treeFolders"
-      :total-count="facetTotal"
-      :favorite-count="favoriteCount"
-      :workflow-count="workflowCount"
-      :favorite-only="favoriteOnly"
-      :workflow-only="sourceFormat === 'with-workflow'"
-      :tags="tags"
-      :selected-tag-ids="selectedTagIds"
-      :rpc-available="rpcAvailable"
-      :busy="removing"
-      @select-all-roots="selectAllRootsView"
-      @select-root="selectRootPath"
-      @select-folder="selectFolderPath"
-      @toggle-favorite-view="favoriteOnly = !favoriteOnly"
-      @toggle-workflow-view="
-        sourceFormat = sourceFormat === 'with-workflow' ? 'all' : 'with-workflow'
-      "
-      @toggle-tag="toggleTagFilter"
-      @create-tag="activeDialog = { kind: 'edit-tag' }"
-      @edit-tag="activeDialog = { kind: 'edit-tag', tag: $event }"
-      @delete-tag="handleDeleteTag"
-      @add-custom-root="activeDialog = { kind: 'add-root' }"
-      @remove-custom-root="handleRemoveCustomRoot"
-    />
+    <!-- 左侧固定导航栏（平滑展开/收起过渡，独立滚动） -->
+    <div
+      v-if="hasSidebar"
+      class="kano-gallery-sidebar-shell h-full shrink-0 overflow-hidden"
+      :style="{
+        width: sidebarOpen ? '14.25rem' : '0px',
+        minWidth: '0px',
+        opacity: sidebarOpen ? '1' : '0',
+        pointerEvents: sidebarOpen ? 'auto' : 'none',
+        transition: 'width 220ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease'
+      }"
+      :aria-hidden="!sidebarOpen || undefined"
+      :inert="!sidebarOpen || undefined"
+    >
+      <div
+        class="kano-gallery-sidebar-inner h-full w-[14.25rem]"
+        :style="{
+          transform: sidebarOpen ? 'translateX(0)' : 'translateX(-12px)',
+          transition: 'transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)'
+        }"
+      >
+        <GallerySidebar
+          :global-mode="globalMode"
+          :roots="roots"
+          :custom-roots="customRoots"
+          :active-root="root"
+          :all-roots-selected="allRootsSelected"
+          :active-dir="directory"
+          :tree-folders="treeFolders"
+          :total-count="facetTotal"
+          :favorite-count="favoriteCount"
+          :workflow-count="workflowCount"
+          :favorite-only="favoriteOnly"
+          :workflow-only="sourceFormat === 'with-workflow'"
+          :tags="tags"
+          :selected-tag-ids="selectedTagIds"
+          :rpc-available="rpcAvailable"
+          :busy="removing"
+          @select-all-roots="selectAllRootsView"
+          @select-root="selectRootPath"
+          @select-folder="selectFolderPath"
+          @toggle-favorite-view="favoriteOnly = !favoriteOnly"
+          @toggle-workflow-view="
+            sourceFormat = sourceFormat === 'with-workflow' ? 'all' : 'with-workflow'
+          "
+          @toggle-tag="toggleTagFilter"
+          @create-tag="activeDialog = { kind: 'edit-tag' }"
+          @edit-tag="activeDialog = { kind: 'edit-tag', tag: $event }"
+          @delete-tag="handleDeleteTag"
+          @add-custom-root="activeDialog = { kind: 'add-root' }"
+          @remove-custom-root="handleRemoveCustomRoot"
+        />
+      </div>
+    </div>
 
     <!-- 右侧主工作区：页头与筛选工具栏固定，仅内容网格区独立滚动 -->
-    <PageShell class="min-w-0 flex-1" :title="globalMode ? '图库' : '输出图库'" max-width="fluid">
+    <PageShell class="min-w-0 flex-1" title="资产库" max-width="fluid">
+      <template #header>
+        <div class="flex min-w-0 items-center gap-2">
+          <Button
+            v-if="hasSidebar"
+            :icon="sidebarOpen ? 'i-lucide-panel-left-close' : 'i-lucide-panel-left-open'"
+            severity="secondary"
+            text
+            size="small"
+            :aria-expanded="sidebarOpen"
+            :aria-label="sidebarOpen ? '收起导航栏' : '展开导航栏'"
+            :title="sidebarOpen ? '收起导航栏' : '展开导航栏'"
+            @click="sidebarOpen = !sidebarOpen"
+          />
+          <PageHeader title="资产库" />
+        </div>
+      </template>
+
       <template #actions>
-        <Button
-          v-if="rpcAvailable || globalMode || roots.length > 1"
-          :icon="sidebarOpen ? 'i-lucide-panel-left-close' : 'i-lucide-panel-left-open'"
-          severity="secondary"
-          text
-          :aria-label="sidebarOpen ? '收起导航栏' : '展开导航栏'"
-          :title="sidebarOpen ? '收起导航栏' : '展开导航栏'"
-          @click="sidebarOpen = !sidebarOpen"
-        />
         <Button
           v-if="comparePin"
           size="small"
           severity="secondary"
           icon="i-lucide-x"
-          :label="'取消对比 A：' + comparePin.name"
+          label="清除对比 A"
+          :title="'清除对比 A：' + comparePin.name"
           @click="comparePin = null"
-        />
-        <Button
-          v-if="chosenImageItems.length === 2"
-          label="对比选中图片"
-          icon="i-lucide-columns-2"
-          @click="compareSelectedPair"
         />
         <Button
           v-if="files.length"
@@ -1895,26 +2244,27 @@ const showSidebar = computed(
           :label="error || rootsError ? '重新读取目录' : scanning ? '索引中…' : '刷新'"
           icon="i-lucide-refresh-cw"
           severity="secondary"
-          :disabled="removing"
+          :disabled="removing || loading || scanning"
           :loading="loading || scanning"
-          @click="refreshGallery(true)"
+          title="增量刷新目录（按住 Shift 点击可全量重建索引）"
+          @click="refreshGallery(Boolean($event?.shiftKey))"
         />
       </template>
 
       <template #toolbar>
         <!-- 路径与浏览模式条 -->
-        <div class="flex flex-wrap items-center gap-2">
+        <div v-if="showScopeRow" class="flex flex-wrap items-center gap-2">
           <Select
-            v-if="extraRoots.length || customRoots.length || (globalMode && roots.length > 1)"
+            v-if="showRootSelector"
             :model-value="allRootsSelected ? '__all__' : root"
             :options="
               globalMode && roots.length > 1
-                ? [{ label: '全部应用输出', path: '__all__' }, ...roots]
+                ? [{ label: '全部应用资产', path: '__all__' }, ...roots]
                 : roots
             "
             option-label="label"
             option-value="path"
-            aria-label="选择输出目录"
+            aria-label="选择资产目录"
             class="kano-select-adaptive"
             :disabled="removing"
             @update:model-value="
@@ -1924,7 +2274,7 @@ const showSidebar = computed(
           <BreadcrumbBar
             v-if="!allRootsSelected && root"
             :items="crumbs"
-            label="输出子目录"
+            label="资产子目录"
             :disabled="removing"
             class="min-w-0 flex-1"
             @navigate="
@@ -1934,21 +2284,22 @@ const showSidebar = computed(
               )
             "
           />
-          <span v-else-if="allRootsSelected" class="min-w-0 flex-1 text-sm font-medium">
-            全部输出（{{ totalMatched }}）
-          </span>
-          <div class="ml-auto flex items-center gap-1.5">
+          <div
+            v-if="
+              !allRootsSelected && (rpcAvailable || (directory && !isRemote && Boolean(api.shell)))
+            "
+            class="ml-auto flex items-center gap-1.5"
+          >
             <SegmentedControl
-              v-if="rpcAvailable && !allRootsSelected"
+              v-if="rpcAvailable"
               v-model="browseMode"
               :options="browseModes"
               label="浏览模式"
               variant="inline"
-              size="xs"
               :disabled="removing"
             />
             <Button
-              v-if="!allRootsSelected && directory && !isRemote && Boolean(api.shell)"
+              v-if="directory && !isRemote && Boolean(api.shell)"
               icon="i-lucide-folder-open"
               size="small"
               text
@@ -1960,35 +2311,35 @@ const showSidebar = computed(
           </div>
         </div>
 
-        <!-- 主筛选与视图工具栏 -->
-        <FilterBar>
-          <template #leading>
+        <!-- 主筛选与视图工具栏：宽屏左右分布，窄屏换行时整齐左对齐且统一 32px 控件高度 -->
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <SearchInput
               v-model="names"
-              width="w-72 max-w-full"
-              :placeholder="rpcAvailable ? '搜索提示词、模型、文件名' : '搜索文件名'"
-              aria-label="搜索输出文件名"
+              width="w-56 sm:w-64 max-w-full"
+              :placeholder="rpcAvailable ? '搜索资产、提示词或模型' : '搜索文件名'"
+              aria-label="搜索资产"
               :disabled="removing"
             />
-          </template>
-          <SegmentedControl
-            v-model="kind"
-            :options="kinds"
-            label="媒体类型"
-            variant="inline"
-            :disabled="removing"
-          />
-          <Button
-            v-if="rpcAvailable"
-            size="small"
-            :severity="advancedOpen || advancedFilterCount ? undefined : 'secondary'"
-            :outlined="!advancedOpen && !advancedFilterCount"
-            icon="i-lucide-sliders-horizontal"
-            :label="advancedFilterCount ? `筛选 (${advancedFilterCount})` : '筛选'"
-            :aria-expanded="advancedOpen"
-            @click="advancedOpen = !advancedOpen"
-          />
-          <template #trailing>
+            <SegmentedControl
+              v-model="kind"
+              :options="kinds"
+              label="资产类型"
+              variant="inline"
+              :disabled="removing"
+            />
+            <Button
+              v-if="rpcAvailable"
+              size="small"
+              :severity="advancedOpen || advancedFilterCount ? undefined : 'secondary'"
+              :outlined="!advancedOpen && !advancedFilterCount"
+              icon="i-lucide-sliders-horizontal"
+              :label="advancedFilterCount ? `筛选 (${advancedFilterCount})` : '筛选'"
+              :aria-expanded="advancedOpen"
+              @click="advancedOpen = !advancedOpen"
+            />
+          </div>
+          <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <Select
               v-model="sort"
               :options="sorts"
@@ -1997,17 +2348,12 @@ const showSidebar = computed(
               aria-label="排序方式"
               class="kano-select-adaptive"
             />
-            <SegmentedControl
-              v-model="fitMode"
-              :options="fitModes"
-              size="xs"
-              label="缩放适应方式"
-            />
-            <SegmentedControl v-model="density" :options="densities" size="xs" label="图库密度" />
-          </template>
-        </FilterBar>
+            <SegmentedControl v-model="fitMode" :options="fitModes" label="缩放适应方式" />
+            <SegmentedControl v-model="density" :options="densities" label="网格密度" />
+          </div>
+        </div>
 
-        <!-- 可展开的高级筛选条 (IIB 参数/来源/模型/方向/时间筛选) -->
+        <!-- 可展开的高级筛选条 -->
         <div
           v-if="rpcAvailable && (advancedOpen || advancedFilterCount > 0)"
           class="flex flex-wrap items-center gap-2 rounded-xl border border-border-light bg-surface-subtle/60 p-2.5"
@@ -2021,6 +2367,7 @@ const showSidebar = computed(
             class="kano-select-adaptive"
           />
           <Select
+            v-if="showOrientationFilter"
             v-model="orientation"
             :options="orientations"
             option-label="label"
@@ -2086,7 +2433,7 @@ const showSidebar = computed(
         </div>
       </template>
 
-      <!-- 主列表与网格区（仅此区域在 PageShell 内部滚动，支持拖拽框选与方向键导航） -->
+      <!-- 主列表与网格区（仅此区域在 PageShell 内部滚动，支持跨屏框选与方向键导航） -->
       <div
         ref="gridBlock"
         class="relative space-y-3 select-none"
@@ -2104,6 +2451,7 @@ const showSidebar = computed(
             height: `${marquee.height}px`
           }"
         />
+
         <!-- 目录模式下直接子目录快捷入口 -->
         <div
           v-if="browseMode === 'folder' && !allRootsSelected && folders.length"
@@ -2132,7 +2480,7 @@ const showSidebar = computed(
         <div
           v-if="loading && !loaded"
           role="status"
-          aria-label="正在读取输出目录"
+          aria-label="正在读取资产目录"
           :aria-busy="true"
           class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] gap-3"
         >
@@ -2142,51 +2490,51 @@ const showSidebar = computed(
         </div>
 
         <template v-else-if="visibleFiles.length">
-          <div class="flex items-center justify-between text-xs tabular-nums text-text-secondary">
-            <span>
-              共 {{ rpcAvailable ? totalMatched : visibleFiles.length }} 项
-              <template v-if="rpcAvailable && visibleFiles.length < totalMatched">
-                （已加载 {{ visibleFiles.length }}）
-              </template>
-            </span>
-            <span v-if="browseMode === 'walk' && rpcAvailable">无限平铺 · 包含全部子目录</span>
+          <div class="text-xs tabular-nums text-text-secondary">
+            共 {{ rpcAvailable ? totalMatched : visibleFiles.length }} 项
+            <template v-if="rpcAvailable && visibleFiles.length < totalMatched">
+              （已加载 {{ visibleFiles.length }}）
+            </template>
           </div>
 
-          <OutputGrid
-            ref="gridRef"
-            :items="visibleFiles"
-            :scroll-element="scrollElement"
-            :min-card-width="minCardWidth"
-            :aspect-ratio="5 / 4"
-            active
-            :loading-more="loadingMore"
-            :has-more="hasMore"
-            :page-error="pageError"
-            aria-label="输出文件"
-            @load-more="loadMore"
-          >
-            <template #default="{ item }">
-              <div :data-gallery-path="item.path">
-                <GalleryCard
-                  :item="item"
-                  :thumbnail-url="api.fs.mediaFileUrl(item.path, item.modified, 'thumbnail')"
-                  :fit-mode="fitMode"
-                  :batch="batch"
-                  :selected="chosen.has(item.path)"
-                  :highlighted="highlightedPath === item.path"
-                  :compare-pinned="comparePin?.path === item.path"
-                  :show-rel-dir="browseMode === 'walk' || allRootsSelected"
-                  :rpc-available="rpcAvailable"
-                  :tag-lookup="tagLookup"
-                  :disabled="removing"
-                  @open="openFile(item, $event)"
-                  @toggle-select="toggleSelectFile(item, $event)"
-                  @toggle-favorite="toggleFavoriteItem(item)"
-                  @contextmenu="openContextMenu(item, $event)"
-                />
-              </div>
-            </template>
-          </OutputGrid>
+          <div ref="gridWrap">
+            <OutputGrid
+              ref="gridRef"
+              :items="visibleFiles"
+              :scroll-element="scrollElement"
+              :min-card-width="minCardWidth"
+              :aspect-ratio="5 / 4"
+              active
+              :loading-more="loadingMore"
+              :has-more="hasMore"
+              :page-error="pageError"
+              aria-label="资产文件"
+              @load-more="loadMore"
+            >
+              <template #default="{ item }">
+                <div :data-gallery-path="item.path">
+                  <GalleryCard
+                    :item="item"
+                    :thumbnail-url="cardThumbnailUrl(item)"
+                    :media-url="cardMediaUrl(item)"
+                    :fit-mode="fitMode"
+                    :batch="batch"
+                    :selected="chosen.has(item.path)"
+                    :highlighted="highlightedPath === item.path"
+                    :compare-pinned="comparePin?.path === item.path"
+                    :show-rel-dir="browseMode === 'walk' || allRootsSelected"
+                    :rpc-available="rpcAvailable"
+                    :tag-lookup="tagLookup"
+                    :disabled="removing"
+                    @open="openFile(item, $event)"
+                    @toggle-select="toggleSelectFile(item, $event)"
+                    @toggle-favorite="toggleFavoriteItem(item)"
+                    @contextmenu="openContextMenu(item, $event)"
+                  />
+                </div>
+              </template>
+            </OutputGrid>
+          </div>
 
           <div v-if="hasMore || pageError" class="flex items-center justify-center gap-3 pt-2">
             <p v-if="pageError" role="alert" class="text-xs text-danger">{{ pageError }}</p>
@@ -2201,13 +2549,13 @@ const showSidebar = computed(
 
         <EmptyState
           v-else-if="!loading && !error && (filtered || !folders.length)"
-          icon="i-lucide-images"
+          icon="i-lucide-boxes"
           :title="
             filtered
-              ? '没有匹配的文件'
+              ? '没有匹配的资产'
               : globalMode && !roots.length
-                ? '暂无可浏览的图库目录'
-                : '此目录暂无图片或视频'
+                ? '暂无资产目录'
+                : '此目录暂无资产'
           "
         >
           <Button
@@ -2229,10 +2577,14 @@ const showSidebar = computed(
 
       <!-- 批量操作底栏 -->
       <template v-if="batch" #footer>
-        <span class="mr-auto text-sm tabular-nums">已选 {{ chosen.size }} 个文件</span>
+        <span class="mr-auto text-sm tabular-nums">已选 {{ chosen.size }} 个资产</span>
         <Button
           severity="secondary"
-          label="全选当前结果"
+          :label="
+            rpcAvailable && visibleFiles.length < totalMatched
+              ? `全选已加载 (${visibleFiles.length})`
+              : '全选'
+          "
           :disabled="removing || !visibleFiles.length"
           @click="chosen = new Set(visibleFiles.map((f) => f.path))"
         />
@@ -2269,7 +2621,7 @@ const showSidebar = computed(
         <Button
           v-if="chosenImageItems.length === 2"
           icon="i-lucide-columns-2"
-          label="对比 (2)"
+          label="对比"
           :disabled="removing"
           @click="compareSelectedPair"
         />
@@ -2283,17 +2635,17 @@ const showSidebar = computed(
       </template>
     </PageShell>
 
-    <!-- 右键快捷菜单（复用宿主共享 ContextMenu，带 Teleport、碰撞避边与键盘导航） -->
+    <!-- 右键快捷菜单 -->
     <ContextMenu
       :visible="Boolean(contextMenu)"
       :position="contextMenu ? { x: contextMenu.x, y: contextMenu.y } : undefined"
       :items="contextMenuItems"
-      label="图片操作菜单"
+      label="资产操作菜单"
       @select="handleContextMenuSelect"
       @close="closeContextMenu"
     />
 
-    <!-- 增强大图灯箱预览 -->
+    <!-- 多模态资产检视器（图片/视频/音频/3D/文本） -->
     <OutputPreview
       v-if="file"
       :api="api"
@@ -2306,15 +2658,20 @@ const showSidebar = computed(
       :has-next="index + 1 < visibleFiles.length"
       :tags="tags"
       :rpc-available="rpcAvailable"
+      :cover-rev="coverRevisions[file.path]"
+      :compare-pin="comparePin"
       @move="move"
       @jump="selected = $event"
       @close="selected = ''"
       @removed="removed"
       @updated="patchLocalFile"
+      @cover-saved="handleCoverSaved"
       @search-token="applySearchToken"
       @filter-model="applyModelFilter"
       @compare-next="compareCurrentWithNext"
-      @pin-compare="pinOrCompare"
+      @set-compare-a="setCompareA"
+      @clear-compare-a="comparePin = null"
+      @compare-with-a="compareWithPinnedA"
       @manage-tags="openAssignTagsDialog([$event])"
       @rename="activeDialog = { kind: 'rename-file', path: $event.path, name: $event.name }"
       @move-to-folder="openMoveDialog([$event.path], false)"
@@ -2330,7 +2687,7 @@ const showSidebar = computed(
       @close="comparePair = null"
     />
 
-    <!-- 组织整理弹窗（添加自定义目录、标签、移动/复制、重命名） -->
+    <!-- 组织整理弹窗 -->
     <GalleryDialogs
       v-if="activeDialog"
       :api="api"
@@ -2347,3 +2704,12 @@ const showSidebar = computed(
     />
   </div>
 </template>
+
+<style>
+@media (prefers-reduced-motion: reduce) {
+  .kano-gallery-sidebar-shell,
+  .kano-gallery-sidebar-inner {
+    transition: none !important;
+  }
+}
+</style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import type { AppInstance, PluginApi } from '@syncshio/kano-plugin-sdk'
+import { useLaunchSession, type AppInstance, type PluginApi } from '@syncshio/kano-plugin-sdk'
 import {
   Button,
   CapacityMeter,
@@ -21,6 +21,7 @@ import {
   deleteQueueItems,
   hasQueuedWork,
   readRuntimeSnapshot,
+  resolveRuntimeConnectionPhase,
   sendRuntimeCommand,
   type LiveExecutionState,
   type QueueDetails,
@@ -40,11 +41,22 @@ const pending = ref<RuntimeCommand>()
 const queueBusy = ref('')
 const drawerOpen = ref(false)
 const confirmClearOpen = ref(false)
+const launchSession = props.api.sessions?.launch
+  ? useLaunchSession(props.api, () => props.app.id)
+  : { state: shallowRef(null) }
+const connectionPhase = computed(() =>
+  resolveRuntimeConnectionPhase(props.app.status, launchSession.state.value?.phase)
+)
+const waitingForService = computed(() => connectionPhase.value === 'waiting-start')
 const endpoint = computed(() =>
   (props.app.webUrl || getWebViewUrl(props.app.params)).replace(/\/$/, '')
 )
 const active = computed(
-  () => visible.value && (inView.value || drawerOpen.value) && props.app.status === 'running'
+  () =>
+    visible.value &&
+    (inView.value || drawerOpen.value) &&
+    props.app.status === 'running' &&
+    !waitingForService.value
 )
 let observer: IntersectionObserver | undefined
 let monitor: ReturnType<typeof createRuntimeMonitor> | undefined
@@ -115,6 +127,12 @@ watch(
   },
   { immediate: true }
 )
+watch(waitingForService, (waiting) => {
+  if (waiting) {
+    error.value = ''
+    status.value = undefined
+  }
+})
 watch(active, (value) => {
   monitor?.setActive(value)
   wsMonitor?.setActive(value)
@@ -232,9 +250,14 @@ async function clearAllPending() {
 <template>
   <section ref="host" aria-label="ComfyUI 实时状态" class="kano-card space-y-3 p-4 text-sm">
     <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
-      <p v-if="error" role="status" class="min-w-0 max-w-full break-words text-warning">
-        状态读取失败 · {{ error }}
-      </p>
+      <span
+        v-if="waitingForService"
+        role="status"
+        class="inline-flex items-center gap-2 text-text-secondary"
+      >
+        <span class="i-lucide-loader-2 animate-spin text-text-muted" aria-hidden="true" />
+        <span>等待服务启动…</span>
+      </span>
       <template v-else-if="status">
         <button
           type="button"
@@ -277,8 +300,24 @@ async function clearAllPending() {
           >当前设备未提供独立显存统计</span
         >
       </template>
-      <span v-else role="status" class="text-text-muted">正在读取队列与显存…</span>
-      <div class="ml-auto flex flex-wrap items-center gap-2">
+      <p
+        v-else-if="connectionPhase === 'readiness-failed'"
+        role="status"
+        class="min-w-0 max-w-full break-words text-text-secondary"
+      >
+        服务尚未就绪，连接建立后自动更新…
+      </p>
+      <p v-else-if="error" role="status" class="min-w-0 max-w-full break-words text-warning">
+        状态读取失败 · {{ error }}
+      </p>
+      <span v-else role="status" class="inline-flex items-center gap-2 text-text-muted">
+        <span class="i-lucide-loader-2 animate-spin" aria-hidden="true" />
+        <span>正在读取队列与显存…</span>
+      </span>
+      <div
+        v-if="!waitingForService && (status || pending)"
+        class="ml-auto flex flex-wrap items-center gap-2"
+      >
         <Button
           v-if="canInterrupt || pending === 'interrupt'"
           size="small"

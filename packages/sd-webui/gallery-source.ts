@@ -60,8 +60,10 @@ export function sdGallerySource(getApp: () => AppInstance, api: PluginApi): Gall
       if (config.outdir_samples) add('生成图片', config.outdir_samples)
       else {
         add('文生图', config.outdir_txt2img_samples)
+        add('高清放大', config.outdir_hires_samples)
         add('图生图', config.outdir_img2img_samples)
         add('后期处理', config.outdir_extras_samples)
+        add('视频输出', config.outdir_videos)
       }
       if (config.outdir_grids) add('网格图', config.outdir_grids)
       else {
@@ -70,6 +72,17 @@ export function sdGallerySource(getApp: () => AppInstance, api: PluginApi): Gall
       }
       add('手动保存', config.outdir_save)
       add('图生图原图', config.outdir_init_images)
+      if (!config.outdir_samples && !config.outdir_txt2img_samples) {
+        const forgeOutput = resolvePath(base, 'output')
+        const isForgeNeo =
+          typeof config.VERSION_UID === 'string' ||
+          (await api.fs
+            .exists(resolvePath(app.path, 'modules_forge/forge_version.py'))
+            .catch(() => false))
+        if (isForgeNeo || (await api.fs.exists(forgeOutput).catch(() => false))) {
+          add('Forge 输出', forgeOutput)
+        }
+      }
       return paths
     }
   }

@@ -20,7 +20,8 @@ import {
   runBackendRuntimeChecks,
   type RuntimeProbes
 } from './preflight/backend-runtime-checks'
-import { CudaAllocatorBackend, XAttnOptimization } from '../types'
+import { CudaAllocatorBackend, isForgeNeoFork, XAttnOptimization } from '../types'
+import { hasInstalledClipPackage, shouldManageSdWebuiClip } from './dependencies'
 import { readNumberParam } from './preflight/params'
 import { getRuntimeFactsWarning, parseMajorVersion } from './preflight/probe-values'
 
@@ -168,8 +169,9 @@ export function evaluateSdWebuiRuntime(
     ...runAttentionRuntimeChecks(facts, probes)
   )
 
+  const isForgeNeo = isForgeNeoFork(facts.repo?.forkId)
   const numpyVersion = getRuntimePackageVersion(facts.runtime, 'numpy')
-  if (facts.repo?.forkId !== 'forge' && (parseMajorVersion(numpyVersion) || 0) >= 2) {
+  if (!isForgeNeo && (parseMajorVersion(numpyVersion) || 0) >= 2) {
     checks.push(
       createLaunchCheck(
         'sd-webui-numpy-major-version',
@@ -178,6 +180,57 @@ export function evaluateSdWebuiRuntime(
         'warning',
         `当前环境中的 numpy 版本为 ${numpyVersion}，部分 SD-WebUI 分支和扩展仍要求 numpy < 2`,
         '如遇到启动或扩展加载异常，建议先将 numpy 降级到 2 以下',
+        [openPythonSettingsAction()]
+      )
+    )
+  }
+
+  if (isForgeNeo && runtimeKnown) {
+    const pythonVersion = facts.runtime.python?.version
+    const pyMatch = pythonVersion ? /^(\d+)\.(\d+)/.exec(pythonVersion.trim()) : null
+    if (pyMatch) {
+      const pyMajor = Number.parseInt(pyMatch[1], 10)
+      const pyMinor = Number.parseInt(pyMatch[2], 10)
+      if (pyMajor < 3 || (pyMajor === 3 && pyMinor < 13)) {
+        checks.push(
+          createLaunchCheck(
+            'sd-webui-forge-neo-python-version',
+            'runtime',
+            false,
+            'warning',
+            `Forge Neo 推荐使用 Python 3.13，当前环境为 Python ${pythonVersion}`,
+            '如遇到依赖安装或运行异常，建议在 Python 管理中切换到 Python 3.13 环境',
+            [openPythonSettingsAction()]
+          )
+        )
+      }
+    }
+
+    const gradioVersion = getRuntimePackageVersion(facts.runtime, 'gradio')
+    if (gradioVersion && !gradioVersion.startsWith('4.40.')) {
+      checks.push(
+        createLaunchCheck(
+          'sd-webui-forge-neo-gradio-version',
+          'runtime',
+          false,
+          'warning',
+          `Forge Neo 基于 Gradio 4.40.0 构建，当前环境版本为 ${gradioVersion}`,
+          '如遇到界面加载或组件异常，建议安装 gradio==4.40.0',
+          [openPythonSettingsAction()]
+        )
+      )
+    }
+  }
+
+  if (runtimeKnown && shouldManageSdWebuiClip(facts) && !hasInstalledClipPackage(facts.runtime)) {
+    checks.push(
+      createLaunchCheck(
+        'sd-webui-clip-missing',
+        'runtime',
+        false,
+        'warning',
+        '当前环境未检测到 clip（OpenAI CLIP），由 WebUI 启动脚本直接调用内置 pip 构建旧版源码包可能因新版 setuptools 移除 pkg_resources 而失败',
+        '建议在「Python 与依赖」中关闭「跳过启动前依赖准备」由 Kano 自动补装，或手动安装 clip 后再启动',
         [openPythonSettingsAction()]
       )
     )

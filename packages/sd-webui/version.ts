@@ -48,16 +48,16 @@ export const versionProvider: VersionProvider = {
       description: '更多后端支持和优化'
     },
     {
-      id: 'forge',
-      name: 'Forge',
-      url: 'https://github.com/lllyasviel/stable-diffusion-webui-forge.git',
-      description: 'ControlNet 作者维护的分支'
+      id: 'forge-neo',
+      name: 'Forge Neo (Haoming02)',
+      url: 'https://github.com/Haoming02/sd-webui-forge-classic.git',
+      description: '支持最新模型与 Gradio 4 的 Forge Neo 分支（默认 neo 分支）'
     },
     {
-      id: 'forge-neo',
-      name: 'Forge Neo (Classic Neo)',
-      url: 'https://github.com/Haoming02/sd-webui-forge-classic.git',
-      description: '活跃维护的 Forge Neo 分支，原生支持 Python 3.13 / Illustrious / Flux'
+      id: 'forge',
+      name: 'Forge (lllyasviel)',
+      url: 'https://github.com/lllyasviel/stable-diffusion-webui-forge.git',
+      description: 'ControlNet 作者维护的原版 Forge 分支'
     }
   ],
 

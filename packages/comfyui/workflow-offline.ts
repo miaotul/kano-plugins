@@ -1,7 +1,7 @@
 import type { ExtensionInfo, AppInstance, PluginApi } from '@syncshio/kano-plugin-sdk'
 import { resolvePath } from '@syncshio/kano-plugin-sdk/host'
-import { frontendNodeTypes, record, type Workflow } from './workflow'
-import { repoKey } from './workflow-nodes'
+import { record, type Workflow } from './workflow'
+import { collectRuntimeNodes, repoKey } from './workflow-nodes'
 import { workflowBasePath, workflowExtensionConfig } from './workflow-service'
 
 export interface OfflineInspection {
@@ -28,17 +28,14 @@ export function inspectLocalNodes(
     }
   }
   const result: OfflineInspection = { installed: 0, unknown: 0, issues: [] }
-  const checked = new Set<string>()
-  for (const node of workflow.nodes) {
-    if (checked.has(node.type) || frontendNodeTypes.has(node.type)) continue
-    checked.add(node.type)
-    const { cnr_id: cnr, aux_id: aux } = node.properties
+  for (const [type, { properties }] of collectRuntimeNodes(workflow)) {
+    const { cnr_id: cnr, aux_id: aux } = properties[0] ?? {}
     if (cnr === 'comfy-core') {
       result.unknown++
       continue
     }
     const urls =
-      typeof aux === 'string' ? new Set([repoKey('github.com/' + aux)]) : sources.get(node.type)
+      typeof aux === 'string' ? new Set([repoKey('github.com/' + aux)]) : sources.get(type)
     const matches = installed.filter(
       (pack) =>
         (typeof cnr === 'string' && pack.id.toLowerCase() === cnr.toLowerCase()) ||
@@ -48,9 +45,8 @@ export function inspectLocalNodes(
           [...urls].some((url) => url.split('/').at(-1) === pack.id.toLowerCase()))
     )
     if (matches.some((pack) => pack.enabled)) result.installed++
-    else if (matches.length) result.issues.push({ type: node.type, reason: '对应节点包已禁用' })
-    else if (urls?.size || cnr)
-      result.issues.push({ type: node.type, reason: '未找到对应的节点包目录' })
+    else if (matches.length) result.issues.push({ type, reason: '对应节点包已禁用' })
+    else if (urls?.size || cnr) result.issues.push({ type, reason: '未找到对应的节点包目录' })
     else result.unknown++
   }
   return result

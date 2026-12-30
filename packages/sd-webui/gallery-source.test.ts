@@ -71,3 +71,36 @@ it('extracts LoRA weights, Lora hashes, VAE, and Hires parameters', () => {
   ])
   expect(info.samples?.[0].values).toContainEqual({ label: '高清放大', value: '1.5' })
 })
+
+it('discovers Forge Neo singular output folder and video/hires outputs', async () => {
+  const readFile = vi
+    .fn()
+    .mockResolvedValueOnce(JSON.stringify({ VERSION_UID: 'PRESET+TORCH215' }))
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        VERSION_UID: 'PRESET+TORCH215',
+        outdir_txt2img_samples: 'output/txt2img-images',
+        outdir_hires_samples: 'output/hires-images',
+        outdir_videos: 'output/videos'
+      })
+    )
+  const exists = vi.fn(async () => true)
+  const api = { fs: { exists, readFile } } as unknown as PluginApi
+  const app: AppInstance = {
+    id: 'neo',
+    name: 'Forge Neo',
+    path: '/apps/forge-neo',
+    pluginId: 'sd-webui',
+    params: {},
+    status: 'stopped'
+  }
+  const source = sdGallerySource(() => app, api)
+  expect(await source.extraRoots!()).toEqual([
+    { label: 'Forge 输出', path: '/apps/forge-neo/output' }
+  ])
+  expect(await source.extraRoots!()).toEqual([
+    { label: '文生图', path: '/apps/forge-neo/output/txt2img-images' },
+    { label: '高清放大', path: '/apps/forge-neo/output/hires-images' },
+    { label: '视频输出', path: '/apps/forge-neo/output/videos' }
+  ])
+})

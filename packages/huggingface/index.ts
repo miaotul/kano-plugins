@@ -3,6 +3,8 @@ import { createHubProvider } from './provider'
 export default definePlugin({
   modelMarkets: [
     createHubProvider('hub', 'Hugging Face', 'https://huggingface.co'),
-    createHubProvider('hf-mirror', 'HF Mirror', 'https://hf-mirror.com')
+    createHubProvider('hf-mirror', 'HF Mirror', 'https://hf-mirror.com', {
+      linkOrigins: ['https://huggingface.co']
+    })
   ]
 })

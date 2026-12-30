@@ -49,6 +49,14 @@
         "./node_modules/@types/chai/index.d.ts",
         "../kano/node_modules/@types/chai/index.d.ts"
       ],
+      "three": [
+        "./node_modules/@types/three/index.d.ts",
+        "../kano/node_modules/@types/three/index.d.ts"
+      ],
+      "three/examples/jsm/*": [
+        "./node_modules/@types/three/examples/jsm/*",
+        "../kano/node_modules/@types/three/examples/jsm/*"
+      ],
       "*": ["./node_modules/*", "../kano/node_modules/*"]
     }
   },

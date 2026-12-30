@@ -160,6 +160,17 @@ export const extensionMarketProvider: ExtensionMarketProvider = {
         if (!d.extensions) return []
         return d.extensions.map(transformSDWebUIExtension)
       }
+    },
+    {
+      id: 'forge-neo',
+      name: 'Forge Neo 社区扩展',
+      url: 'https://raw.githubusercontent.com/eduardoabreu81/forge-neo-extensions/main/index.json',
+      type: 'json',
+      transform: (data: unknown): ExtensionMarketItem[] => {
+        const d = data as SDWebUIExtensionIndex
+        if (!d.extensions) return []
+        return d.extensions.map(transformSDWebUIExtension)
+      }
     }
   ]
 }

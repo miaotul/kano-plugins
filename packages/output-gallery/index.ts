@@ -169,8 +169,8 @@ export default definePlugin({
         })
       api.contribute.page({
         id: 'library',
-        label: '图库',
-        icon: 'i-lucide-images',
+        label: '资产库',
+        icon: 'i-lucide-boxes',
         entry: 'sidebar',
         component: globalGalleryComponent
       })

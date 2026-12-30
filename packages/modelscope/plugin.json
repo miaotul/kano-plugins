@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 1,
+  "id": "modelscope",
+  "name": "魔搭 ModelScope 模型市场",
+  "version": "1.0.0",
+  "description": "浏览魔搭社区（ModelScope）的 GGUF、Safetensors 及 AIGC 模型",
+  "runtime": {
+    "entry": "dist/entry.js"
+  },
+  "permissions": {
+    "network": ["https://modelscope.cn", "https://www.modelscope.cn"]
+  },
+  "engines": {
+    "kano": "^1.0.4",
+    "pluginSdk": "^1.2.0"
+  },
+  "keywords": ["kano-plugin", "model-market"]
+}

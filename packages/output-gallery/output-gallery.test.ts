@@ -1,5 +1,12 @@
 import { expect, it, vi } from 'vitest'
-import type { PluginFsApi } from '@syncshio/kano-plugin-sdk'
+import {
+  compareStableVersions,
+  satisfiesVersionRange,
+  type PluginFsApi
+} from '@syncshio/kano-plugin-sdk'
+import manifest from './plugin.json'
+import pkg from './package.json'
+import lock from '../../package-lock.json'
 import {
   aspectRatioLabel,
   computeMetadataDiff,
@@ -10,12 +17,30 @@ import {
   stripPromptTokenWeight
 } from './output-gallery'
 
-it('lists only supported media and sorts timestamps across offsets before filenames', async () => {
+it('declares a compatible multimodal SDK in the plugin and its independent install', () => {
+  const sdk = '@syncshio/kano-plugin-sdk'
+  const minimum = pkg.devDependencies[sdk]
+  expect(manifest.version).toBe(pkg.version)
+  expect(manifest.engines.pluginSdk).toBe(minimum)
+  expect(lock.packages['packages/output-gallery']).toMatchObject({
+    version: pkg.version,
+    devDependencies: pkg.devDependencies
+  })
+  const required = minimum.replace(/^\^/, '')
+  const installed = lock.packages['node_modules/@syncshio/kano-plugin-sdk'].version
+  expect(compareStableVersions(required, '1.5.4')).toBeGreaterThanOrEqual(0)
+  expect(satisfiesVersionRange(installed, minimum)).toBe(true)
+})
+
+it('lists supported multimodal assets and sorts timestamps across offsets before filenames', async () => {
   const listDir = vi
     .fn()
     .mockResolvedValue([
       { name: 'today', is_dir: true },
-      { name: 'notes.json' },
+      { name: 'ignore.tmp' },
+      { name: 'notes.json', mod_time: '2026-11-01T01:00:00Z' },
+      { name: 'track.flac', mod_time: '2026-11-01T01:30:00Z' },
+      { name: 'hero.glb', mod_time: '2026-11-01T01:45:00Z' },
       { name: 'A.WEBM', mod_time: '2026-11-01T09:00:00+08:00' },
       { name: 'B.PNG', mod_time: '2026-11-01T02:00:00Z' },
       { name: 'a.JPEG', mod_time: '2026-11-01T02:00:00Z' }
@@ -26,7 +51,10 @@ it('lists only supported media and sorts timestamps across offsets before filena
   expect(sortOutputs(result.files, 'latest').map((f) => [f.path, f.kind])).toEqual([
     ['/srv/data/a.JPEG', 'image'],
     ['/srv/data/B.PNG', 'image'],
-    ['/srv/data/A.WEBM', 'video']
+    ['/srv/data/hero.glb', 'model3d'],
+    ['/srv/data/track.flac', 'audio'],
+    ['/srv/data/A.WEBM', 'video'],
+    ['/srv/data/notes.json', 'document']
   ])
 })
 

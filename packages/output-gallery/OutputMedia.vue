@@ -1,25 +1,41 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Button, KanoBadge } from '@syncshio/kano-plugin-sdk/host'
+import { KanoBadge } from '@syncshio/kano-plugin-sdk/host'
 import MediaViewport from './MediaViewport.vue'
+import PreviewStageNav from './PreviewStageNav.vue'
 import { aspectRatioLabel, sourceFormatLabel, type OutputFile } from './output-gallery'
 import { formatFileSize } from '@syncshio/kano-plugin-sdk'
 
 const props = defineProps<{
   item: OutputFile
   source: string
+  thumbnailSource?: string
   hasPrevious: boolean
   hasNext: boolean
   busy: boolean
   sourceFormat?: string
 }>()
-const emit = defineEmits<{ move: [delta: number] }>()
+const emit = defineEmits<{
+  move: [delta: number]
+  toast: [payload: { level: 'success' | 'error'; title: string; message?: string }]
+}>()
 
 const ratio = computed(() => aspectRatioLabel(props.item.width, props.item.height))
 const formatLabel = computed(() => sourceFormatLabel(props.sourceFormat ?? props.item.sourceFormat))
 </script>
 <template>
-  <MediaViewport class="output-media" :source="source" :kind="item.kind" :label="item.name">
+  <MediaViewport
+    class="kano-gallery-output-media h-full"
+    :source="source"
+    :thumbnail-source="thumbnailSource"
+    :kind="item.kind === 'video' ? 'video' : 'image'"
+    :label="item.name"
+    :known-width="item.width"
+    :known-height="item.height"
+    :duration-ms="item.durationMs"
+    :fps="item.mediaMeta?.fps"
+    @toast="emit('toast', $event)"
+  >
     <template #metadata>
       <span v-if="ratio">{{ ratio }}</span>
       <span>{{ formatFileSize(item.size) }}</span>
@@ -27,40 +43,12 @@ const formatLabel = computed(() => sourceFormatLabel(props.sourceFormat ?? props
       <slot name="toolbar" />
     </template>
     <template #overlay>
-      <Button
-        v-if="hasPrevious"
-        rounded
-        severity="secondary"
-        icon="i-lucide-chevron-left"
-        class="!absolute left-2 top-1/2 -translate-y-1/2 rounded-full !border !border-border/80 !bg-surface-overlay/90 shadow-sm backdrop-blur-md"
-        aria-label="上一项"
-        title="上一项（←）"
-        :disabled="busy"
-        @click="emit('move', -1)"
-      />
-      <Button
-        v-if="hasNext"
-        rounded
-        severity="secondary"
-        icon="i-lucide-chevron-right"
-        class="!absolute right-2 top-1/2 -translate-y-1/2 rounded-full !border !border-border/80 !bg-surface-overlay/90 shadow-sm backdrop-blur-md"
-        aria-label="下一项"
-        title="下一项（→）"
-        :disabled="busy"
-        @click="emit('move', 1)"
+      <PreviewStageNav
+        :has-previous="hasPrevious"
+        :has-next="hasNext"
+        :busy="busy"
+        @move="emit('move', $event)"
       />
     </template>
   </MediaViewport>
 </template>
-<style scoped>
-.output-media {
-  --media-viewport-height: 54vh;
-}
-@media (min-width: 64rem) {
-  :global(.p-dialog-maximized) .output-media {
-    height: 100%;
-    --media-viewport-height: 0px;
-    --media-viewport-flex: 1 1 0;
-  }
-}
-</style>

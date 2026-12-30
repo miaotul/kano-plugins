@@ -1,4 +1,8 @@
-import type { PluginApi, RegisteredGalleryInstance } from '@syncshio/kano-plugin-sdk'
+import type {
+  GalleryAssetKind,
+  PluginApi,
+  RegisteredGalleryInstance
+} from '@syncshio/kano-plugin-sdk'
 import { galleryQuery, galleryScan, hasGalleryRpc, type GalleryRpcFileItem } from './gallery-rpc'
 import { normalizePathKey } from './output-gallery'
 
@@ -9,6 +13,8 @@ export interface RecentCreation {
   rootPath: string
   name: string
   path: string
+  kind: GalleryAssetKind
+  durationMs?: number
   thumbUrl: string
   modified?: string
   modifiedTime: number
@@ -88,7 +94,12 @@ export function mergeRecentCreations(
     defaultRoot: string
     items: readonly GalleryRpcFileItem[]
   }>,
-  mediaFileUrl: (path: string, modified?: string, variant?: 'thumbnail') => string,
+  mediaFileUrl: (
+    path: string,
+    modified?: string,
+    variant?: 'thumbnail',
+    options?: { edge?: number }
+  ) => string,
   limit = 6
 ): RecentCreation[] {
   const byPath = new Map<string, RecentCreation>()
@@ -96,6 +107,8 @@ export function mergeRecentCreations(
   for (const { instance, defaultRoot, items } of batches) {
     for (const item of items) {
       if (!item?.path) continue
+      // Skip plain auxiliary text files in Home "Recent Creations" visual showcase.
+      if (item.kind === 'document') continue
       const modified = item.mod_time
       const modifiedTime = parseModifiedTime(modified, item.mod_time_unix)
       const entry: RecentCreation = {
@@ -105,9 +118,12 @@ export function mergeRecentCreations(
         rootPath: item.root_path || defaultRoot,
         name: item.name,
         path: item.path,
+        kind: item.kind || 'image',
+        durationMs: item.duration_ms || item.media_meta?.duration_ms || 0,
         modified,
         modifiedTime,
-        thumbUrl: mediaFileUrl(item.path, modified, 'thumbnail')
+        thumbUrl:
+          item.kind === 'audio' ? '' : mediaFileUrl(item.path, modified, 'thumbnail', { edge: 360 })
       }
       const key = normalizePathKey(item.path)
       const prev = byPath.get(key)
@@ -139,6 +155,7 @@ export function sameRecentCreations(
       a.appId !== b.appId ||
       a.appName !== b.appName ||
       a.path !== b.path ||
+      a.kind !== b.kind ||
       a.modified !== b.modified ||
       a.thumbUrl !== b.thumbUrl
     ) {
@@ -184,9 +201,11 @@ export async function loadRecentCreations(options: {
           const res = await galleryQuery(api, {
             roots,
             recursive: true,
-            kind: 'image',
+            kind: 'all',
+            exclude_documents: true,
             sort: 'latest',
-            limit
+            limit,
+            lightweight: true
           })
           return {
             instance,
@@ -200,7 +219,7 @@ export async function loadRecentCreations(options: {
     )
     return mergeRecentCreations(
       batches,
-      (path, modified, variant) => api.fs.mediaFileUrl(path, modified, variant),
+      (path, modified, variant, opts) => api.fs.mediaFileUrl(path, modified, variant, opts),
       limit
     )
   }

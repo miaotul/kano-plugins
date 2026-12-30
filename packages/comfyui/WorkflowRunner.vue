@@ -47,10 +47,13 @@ const props = defineProps<{
   app?: AppInstance
   workflow: Workflow
   objectInfo?: ComfyObjectInfoMap
+  loading?: boolean
+  loadError?: string
   workflowKey?: string
 }>()
 const emit = defineEmits<{
   launch: []
+  retry: []
   saveAndOpenWebui: []
   setCover: [fullPath: string]
   close: []
@@ -610,6 +613,13 @@ async function openOutputsTab() {
     >
       <Button label="启动 ComfyUI" icon="i-lucide-play" @click="emit('launch')" />
     </EmptyState>
+    <EmptyState
+      v-else-if="!objectInfo && !loading && loadError"
+      icon="i-lucide-alert-circle"
+      title="未能读取节点参数定义"
+    >
+      <Button label="重新读取" icon="i-lucide-refresh-cw" @click="emit('retry')" />
+    </EmptyState>
     <EmptyState v-else-if="!objectInfo" icon="i-lucide-loader-2" title="正在读取节点参数定义…" />
     <div
       v-else-if="compiled && (!compiled.prompt || compiled.unsupportedNodes.length)"
@@ -1028,7 +1038,7 @@ async function openOutputsTab() {
               size="small"
               text
               severity="secondary"
-              label="打开输出图库"
+              label="打开资产库"
               icon="i-lucide-image"
               @click="openOutputsTab"
             />
@@ -1108,7 +1118,7 @@ async function openOutputsTab() {
           <Button
             severity="secondary"
             icon="i-lucide-image"
-            label="在输出图库查看"
+            label="在资产库查看"
             @click="openOutputsTab"
           />
           <Button label="关闭" @click="lightboxOutput = undefined" />

@@ -67,7 +67,22 @@ export enum CudaAllocatorBackend {
 import type { GitInfo } from '@syncshio/kano-plugin-sdk'
 
 /** 支持的 Fork 类型 */
-export type SupportedFork = 'automatic1111' | 'vladmandic' | 'forge' | 'unknown'
+export type SupportedFork = 'automatic1111' | 'vladmandic' | 'forge' | 'forge-neo' | 'unknown'
+
+export function isForgeNeoFork(forkId?: string): boolean {
+  return forkId === 'forge-neo'
+}
+
+export function detectForgeVersionFromSource(content: string): 'forge-neo' | 'forge' | undefined {
+  const match = /\bversion\s*=\s*['"]([^'"]+)['"]/i.exec(content)
+  if (!match) return undefined
+  const version = match[1].trim().toLowerCase()
+  if (version === 'neo' || version.startsWith('neo')) return 'forge-neo'
+  if (version === 'classic' || version.startsWith('classic') || version.startsWith('f')) {
+    return 'forge'
+  }
+  return undefined
+}
 
 /**
  * 从仓库上下文检测 fork 类型
@@ -83,12 +98,26 @@ export function detectForkFromRemote(
 
   if (url.includes('vladmandic')) return 'vladmandic'
   if (url.includes('automatic1111')) return 'automatic1111'
-  if (
-    url.includes('lllyasviel') ||
-    url.includes('forge') ||
-    url.includes('haoming02') ||
-    url.includes('forge-classic')
-  ) {
+  if (url.includes('sd-webui-forge-classic') || url.includes('haoming02/sd-webui-forge')) {
+    if (
+      branch === 'classic' ||
+      branch.startsWith('classic/') ||
+      branch.includes('classic') ||
+      tags.some((tag) => tag.includes('classic'))
+    ) {
+      return 'forge'
+    }
+    return 'forge-neo'
+  }
+  if (url.includes('forge-neo')) return 'forge-neo'
+  if (url.includes('lllyasviel') || url.includes('forge')) {
+    if (
+      branch === 'neo' ||
+      branch.startsWith('neo/') ||
+      tags.some((tag) => tag === 'neo' || tag.includes('forge-neo'))
+    ) {
+      return 'forge-neo'
+    }
     return 'forge'
   }
 
@@ -97,10 +126,15 @@ export function detectForkFromRemote(
   }
 
   if (
-    branch.includes('forge') ||
     branch === 'neo' ||
-    tags.some((tag) => tag.includes('forge') || tag.includes('neo'))
+    branch.startsWith('neo/') ||
+    branch.includes('forge-neo') ||
+    tags.some((tag) => tag.includes('forge-neo'))
   ) {
+    return 'forge-neo'
+  }
+
+  if (branch.includes('forge') || tags.some((tag) => tag.includes('forge'))) {
     return 'forge'
   }
 

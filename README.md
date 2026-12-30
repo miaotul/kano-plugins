@@ -13,6 +13,7 @@ Kano 官方开源插件合集（Monorepo），全部基于公开的 [`@syncshio/
 | `packages/dsh`                 | `dsh`                 | `@syncshio/kano-plugin-dsh`                 | Node 应用插件 + 推理端点消费方         |
 | `packages/civitai`             | `civitai`             | `@syncshio/kano-plugin-civitai`             | 模型市场数据源                         |
 | `packages/huggingface`         | `huggingface`         | `@syncshio/kano-plugin-huggingface`         | 模型市场数据源（含镜像）               |
+| `packages/modelscope`          | `modelscope`          | `@syncshio/kano-plugin-modelscope`          | 魔搭 ModelScope 模型市场数据源         |
 | `packages/system-monitor`      | `system-monitor`      | `@syncshio/kano-plugin-system-monitor`      | 顶栏状态槽位挂件                       |
 | `packages/minecraft`           | `minecraft`           | `@syncshio/kano-plugin-minecraft`           | 自定义命令应用启动器                   |
 | `packages/python-accelerators` | `python-accelerators` | `@syncshio/kano-plugin-python-accelerators` | Python 加速向导 + 跨插件服务           |
@@ -39,5 +40,8 @@ Kano 官方开源插件合集（Monorepo），全部基于公开的 [`@syncshio/
 npm run check      # 校验全部插件 plugin.json 与 package.json
 npm run build      # 构建全部官方插件至各自 dist/
 npm run typecheck  # TypeScript + Vue SFC 类型检查
+npm run typecheck:standalone  # 仅使用本仓库安装的 SDK 和依赖检查类型
 npm test           # 运行全部插件单元测试（基于 @syncshio/kano-plugin-sdk/testing）
 ```
+
+联调尚未发布的 SDK 时，先在相邻的 `kano-plugin-sdk/` 执行 `npm pack`，在本仓库执行 `npm cache add ../kano-plugin-sdk/syncshio-kano-plugin-sdk-1.5.4.tgz`，再执行 `npm ci --prefer-offline` 和 `npm run typecheck:standalone`。本地包的版本和完整性校验值应与锁文件一致。

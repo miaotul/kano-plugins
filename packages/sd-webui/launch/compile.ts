@@ -1,14 +1,24 @@
 import type { PluginApi } from '@syncshio/kano-plugin-sdk'
 import type { LaunchFacts, LaunchProvider, LaunchRuleContext } from '@syncshio/kano-plugin-sdk'
 
-import { CudaAllocatorBackend, ThemeType, VramOptimization, XAttnOptimization } from '../types'
+import {
+  CudaAllocatorBackend,
+  isForgeNeoFork,
+  ThemeType,
+  VramOptimization,
+  XAttnOptimization
+} from '../types'
 
 const DEFAULT_CUDA_ALLOC_CONF = 'garbage_collection_threshold:0.9,max_split_size_mb:512'
 
-function hasA1111Commit(ctx: LaunchRuleContext, sha: string): boolean {
-  // Forge / Forge Neo uses a diverged Git history that already includes modern A1111 flags.
-  return ctx.repo?.forkId === 'forge' || ctx.isCommitAfter(sha)
-}
+const FORGE_NEO_UNSUPPORTED_FLAGS = [
+  '--opt-channelslast',
+  '--disable-nan-check',
+  '--always-batch-cond-uncond',
+  '--disable-safe-unpickle',
+  '--allow-code',
+  '--gradio-queue'
+] as const
 
 function removeFlag(args: string[], flag: string, consumeValue: boolean = false): string[] {
   const next: string[] = []
@@ -42,11 +52,29 @@ function applyPrecisionArgs(ctx: LaunchRuleContext, args: string[], warnings: st
   const explicitNoHalf = ctx.getParam<boolean>('noHalf', false)
   const explicitNoHalfVae = ctx.getParam<boolean>('noHalfVae', false)
   const requestedUpcastSampling = ctx.getParam<boolean>('upcastSampling', false)
+
+  if (isForgeNeoFork(ctx.repo?.forkId)) {
+    if (explicitNoHalf) {
+      nextArgs.push('--force-fp32')
+      if (explicitNoHalfVae) {
+        warnings.push('禁用半精度（--force-fp32）已覆盖 VAE 精度设置，--fp32-vae 已省略')
+      }
+    } else if (explicitNoHalfVae) {
+      nextArgs.push('--fp32-vae')
+    }
+
+    if (requestedUpcastSampling) {
+      nextArgs.push('--force-upcast-attention')
+    }
+
+    return nextArgs
+  }
+
   const shouldUsePrecisionFull = backend === 'cpu' || backend === 'directml'
   let shouldUseNoHalf = backend === 'cpu' || explicitNoHalf
 
   if (requestedUpcastSampling) {
-    if (hasA1111Commit(ctx, '84d9ce30cb427759547bc7876ed80ab91787d175') && !shouldUseNoHalf) {
+    if (ctx.isCommitAfter('84d9ce30cb427759547bc7876ed80ab91787d175') && !shouldUseNoHalf) {
       nextArgs.push('--upcast-sampling')
     } else {
       shouldUseNoHalf = true
@@ -83,6 +111,18 @@ function buildVramArgs(ctx: LaunchRuleContext): string[] {
   const args: string[] = []
   const vram = ctx.getParam<VramOptimization>('vramOptimization', VramOptimization.None)
 
+  if (isForgeNeoFork(ctx.repo?.forkId)) {
+    switch (vram) {
+      case VramOptimization.Low:
+        args.push('--lowvram')
+        break
+      case VramOptimization.Full:
+        args.push('--novram')
+        break
+    }
+    return args
+  }
+
   switch (vram) {
     case VramOptimization.Low:
       args.push('--lowvram')
@@ -91,7 +131,7 @@ function buildVramArgs(ctx: LaunchRuleContext): string[] {
       args.push('--medvram')
       break
     case VramOptimization.MediumSdxl:
-      if (hasA1111Commit(ctx, '016554e43740e0b7ded75e89255de81270de9d6c')) {
+      if (ctx.isCommitAfter('016554e43740e0b7ded75e89255de81270de9d6c')) {
         args.push('--medvram-sdxl')
       } else {
         args.push('--medvram')
@@ -105,11 +145,37 @@ function buildVramArgs(ctx: LaunchRuleContext): string[] {
   return args
 }
 
-function buildXAttnArgs(ctx: LaunchRuleContext): string[] {
+function buildXAttnArgs(ctx: LaunchRuleContext, warnings: string[]): string[] {
   const args: string[] = []
   const fork = ctx.repo?.forkId
 
   if (fork === 'vladmandic') {
+    return args
+  }
+
+  if (isForgeNeoFork(fork)) {
+    const xattn = ctx.getParam<XAttnOptimization>('xattnOptimization', XAttnOptimization.Auto)
+    switch (xattn) {
+      case XAttnOptimization.Auto:
+      case XAttnOptimization.AutoXformers:
+        // Forge Neo automatically selects the best installed attention implementation
+        // (Sage -> Flash -> xformers -> PyTorch SDP). Passing --xformers triggers pip installation.
+        break
+      case XAttnOptimization.ForceXformers:
+      case XAttnOptimization.XformersFlashAttention:
+        args.push('--xformers')
+        break
+      case XAttnOptimization.ScaledDotProduct:
+      case XAttnOptimization.ScaledDotProductNoMem:
+        args.push('--use-pytorch-cross-attention')
+        break
+      case XAttnOptimization.Disable:
+        args.push('--disable-sage', '--disable-flash', '--disable-xformers')
+        break
+      default:
+        warnings.push('Forge Neo 不支持传统分割注意力参数，将使用默认注意力策略')
+        break
+    }
     return args
   }
 
@@ -119,36 +185,36 @@ function buildXAttnArgs(ctx: LaunchRuleContext): string[] {
     case XAttnOptimization.AutoXformers:
       if (
         ctx.selection?.backend === 'directml' &&
-        hasA1111Commit(ctx, 'd782a95967c9eea753df3333cd1954b6ec73eba0')
+        ctx.isCommitAfter('d782a95967c9eea753df3333cd1954b6ec73eba0')
       ) {
         args.push('--opt-sub-quad-attention')
-      } else if (hasA1111Commit(ctx, 'dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb')) {
+      } else if (ctx.isCommitAfter('dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb')) {
         args.push('--xformers')
       }
       break
     case XAttnOptimization.ForceXformers:
-      if (hasA1111Commit(ctx, '3061cdb7b610d4ba7f1ea695d9d6364b591e5bc7')) {
+      if (ctx.isCommitAfter('3061cdb7b610d4ba7f1ea695d9d6364b591e5bc7')) {
         args.push('--force-enable-xformers')
       }
       break
     case XAttnOptimization.XformersFlashAttention:
-      if (hasA1111Commit(ctx, '3262e825cc542ff634e6ba2e3a162eafdc6c1bba')) {
+      if (ctx.isCommitAfter('3262e825cc542ff634e6ba2e3a162eafdc6c1bba')) {
         args.push('--xformers')
         args.push('--xformers-flash-attention')
       }
       break
     case XAttnOptimization.ScaledDotProduct:
-      if (hasA1111Commit(ctx, 'fec0a895119a124a295e3dad5205de5766031dc7')) {
+      if (ctx.isCommitAfter('fec0a895119a124a295e3dad5205de5766031dc7')) {
         args.push('--opt-sdp-attention')
       }
       break
     case XAttnOptimization.ScaledDotProductNoMem:
-      if (hasA1111Commit(ctx, '37acba263389e22bc46cfffc80b2ca8b76a85287')) {
+      if (ctx.isCommitAfter('37acba263389e22bc46cfffc80b2ca8b76a85287')) {
         args.push('--opt-sdp-no-mem-attention')
       }
       break
     case XAttnOptimization.SubQuad:
-      if (hasA1111Commit(ctx, 'd782a95967c9eea753df3333cd1954b6ec73eba0')) {
+      if (ctx.isCommitAfter('d782a95967c9eea753df3333cd1954b6ec73eba0')) {
         args.push('--opt-sub-quad-attention')
       }
       break
@@ -237,6 +303,19 @@ function shouldSetDeviceId(
   return ordinal !== 0 && !['cuda', 'cpu', 'hip', 'zluda', 'level-zero'].includes(backend)
 }
 
+const DISCRETE_HIP_VRAM_THRESHOLD_MB = 4096
+
+function shouldPinSelectedHipDevice(ctx: LaunchRuleContext): boolean {
+  if (ctx.os !== 'windows') return true
+  const discreteHipCandidates = (ctx.capabilities?.candidates ?? []).filter(
+    (candidate) =>
+      candidate.backend === 'hip' &&
+      candidate.selectable &&
+      candidate.vramMB >= DISCRETE_HIP_VRAM_THRESHOLD_MB
+  )
+  return discreteHipCandidates.length > 1
+}
+
 function applyDeviceBindingEnv(
   ctx: LaunchRuleContext,
   backend: NonNullable<LaunchRuleContext['selection']>['backend'],
@@ -244,11 +323,16 @@ function applyDeviceBindingEnv(
 ): void {
   if (backend === 'cuda' && ctx.selection?.gpuOrdinal !== undefined) {
     env.CUDA_VISIBLE_DEVICES = String(ctx.selection.gpuOrdinal)
-  } else {
+  } else if (backend !== 'hip') {
+    // Do not set CUDA_VISIBLE_DEVICES=-1 under HIP; Windows amdhip64_7.dll also reads CUDA_VISIBLE_DEVICES.
     env.CUDA_VISIBLE_DEVICES = '-1'
   }
 
-  if (['hip', 'zluda'].includes(backend) && ctx.selection?.gpuOrdinal !== undefined) {
+  if (backend === 'hip') {
+    if (ctx.selection?.gpuOrdinal !== undefined && shouldPinSelectedHipDevice(ctx)) {
+      env.HIP_VISIBLE_DEVICES = String(ctx.selection.gpuOrdinal)
+    }
+  } else if (backend === 'zluda' && ctx.selection?.gpuOrdinal !== undefined) {
     env.HIP_VISIBLE_DEVICES = String(ctx.selection.gpuOrdinal)
   } else {
     env.HIP_VISIBLE_DEVICES = '-1'
@@ -296,6 +380,7 @@ async function buildBackendArgs(
 
   if (!backend) return { args, env }
 
+  const isForgeNeo = isForgeNeoFork(ctx.repo?.forkId)
   applyDeviceBindingEnv(ctx, backend, env)
 
   switch (backend) {
@@ -315,7 +400,9 @@ async function buildBackendArgs(
         env.CUDA_MODULE_LOADING = 'LAZY'
       }
 
-      await appendSourceTreeBackendArgs(ctx, 'cuda', args)
+      if (!isForgeNeo) {
+        await appendSourceTreeBackendArgs(ctx, 'cuda', args)
+      }
       break
     }
     case 'hip':
@@ -323,19 +410,29 @@ async function buildBackendArgs(
       break
     case 'zluda':
       env.PYTORCH_HIP_ALLOC_CONF = DEFAULT_CUDA_ALLOC_CONF
-      args.push('--use-cpu', 'interrogate')
+      if (!isForgeNeo) {
+        args.push('--use-cpu', 'interrogate')
+      }
       break
     case 'directml':
-      args.push('--use-directml')
-      await appendSourceTreeBackendArgs(ctx, 'directml', args)
+      if (!isForgeNeo) {
+        args.push('--use-directml')
+        await appendSourceTreeBackendArgs(ctx, 'directml', args)
+      }
       break
     case 'level-zero':
-      args.push('--use-ipex')
+      if (!isForgeNeo) {
+        args.push('--use-ipex')
+      }
       break
     case 'mps':
       break
     case 'cpu':
-      args.push('--use-cpu', 'all')
+      if (isForgeNeo) {
+        args.push('--cpu')
+      } else {
+        args.push('--use-cpu', 'all')
+      }
       break
     default:
       assertNeverBackend(backend)
@@ -363,7 +460,7 @@ export async function compileSdWebuiLaunch(
     const finalEnv = { ...build.env }
 
     finalArgs.push(...buildVramArgs(ctx))
-    finalArgs.push(...buildXAttnArgs(ctx))
+    finalArgs.push(...buildXAttnArgs(ctx, warnings))
     finalArgs.push(...buildThemeArgs(ctx))
     finalArgs.push(...buildCorsArgs(ctx))
 
@@ -376,7 +473,10 @@ export async function compileSdWebuiLaunch(
     const enableInsecure = ctx.getParam<boolean>('enableInsecureExtensionAccess', false)
 
     if ((listen || share) && enableInsecure) {
-      if (hasA1111Commit(ctx, 'dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb')) {
+      if (
+        isForgeNeoFork(ctx.repo?.forkId) ||
+        ctx.isCommitAfter('dc1117233ef8f9b25ff1ac40b158f20b70ba2fcb')
+      ) {
         finalArgs.push('--enable-insecure-extension-access')
       }
     }
@@ -385,7 +485,10 @@ export async function compileSdWebuiLaunch(
     if (skipInstall) {
       if (ctx.repo?.forkId === 'vladmandic') {
         finalArgs.push('--skip-requirements', '--skip-extensions', '--skip-git', '--skip-torch')
-      } else if (hasA1111Commit(ctx, 'e79a0e09f5a5e50aeb8b13b0a1b6d12f4c18a5ea')) {
+      } else if (
+        isForgeNeoFork(ctx.repo?.forkId) ||
+        ctx.isCommitAfter('e79a0e09f5a5e50aeb8b13b0a1b6d12f4c18a5ea')
+      ) {
         finalArgs.push('--skip-install')
       }
     }
@@ -404,6 +507,12 @@ export async function compileSdWebuiLaunch(
     }
 
     finalArgs = applyPrecisionArgs(ctx, finalArgs, warnings)
+
+    if (isForgeNeoFork(ctx.repo?.forkId)) {
+      for (const flag of FORGE_NEO_UNSUPPORTED_FLAGS) {
+        finalArgs = removeFlag(finalArgs, flag)
+      }
+    }
 
     if (finalArgs.includes('--lowvram') && finalArgs.includes('--medvram')) {
       warnings.push('lowvram 和 medvram 同时启用，将使用 lowvram')

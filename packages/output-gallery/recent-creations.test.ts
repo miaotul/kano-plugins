@@ -265,6 +265,10 @@ describe('output-gallery recent creations', () => {
       onUpdate: (items) => updates.push(items)
     })
 
+    expect(gallery.query).toHaveBeenCalled()
+    for (const [query] of gallery.query.mock.calls) {
+      expect(query).toMatchObject({ exclude_documents: true })
+    }
     expect(updates).toHaveLength(2)
     expect(updates[0].map((item) => item.name)).toEqual(['b-recent.png', 'a-old.png'])
     expect(updates[1].map((item) => item.name)).toEqual([

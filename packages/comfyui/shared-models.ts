@@ -29,7 +29,8 @@ const sdDirectories: Record<string, string[]> = {
   checkpoints: ['models/Stable-diffusion'],
   loras: ['models/Lora'],
   vae: ['models/VAE'],
-  embeddings: ['embeddings'],
+  embeddings: ['embeddings', 'models/embeddings'],
+  text_encoders: ['models/text_encoder'],
   controlnet: ['extensions/sd-webui-controlnet/models', 'models/ControlNet'],
   upscale_models: ['models/ESRGAN', 'models/RealESRGAN', 'models/SwinIR']
 }
