@@ -13,6 +13,7 @@ Kano 官方开源插件合集（Monorepo），全部基于公开的 [`@syncshio/
 | `packages/dsh`                 | `dsh`                 | `@syncshio/kano-plugin-dsh`                 | Node 应用插件 + 推理端点消费方         |
 | `packages/civitai`             | `civitai`             | `@syncshio/kano-plugin-civitai`             | 模型市场数据源                         |
 | `packages/huggingface`         | `huggingface`         | `@syncshio/kano-plugin-huggingface`         | 模型市场数据源（含镜像）               |
+| `packages/modelscope`          | `modelscope`          | `@syncshio/kano-plugin-modelscope`          | 魔搭 ModelScope 模型市场数据源         |
 | `packages/system-monitor`      | `system-monitor`      | `@syncshio/kano-plugin-system-monitor`      | 顶栏状态槽位挂件                       |
 | `packages/minecraft`           | `minecraft`           | `@syncshio/kano-plugin-minecraft`           | 自定义命令应用启动器                   |
 | `packages/python-accelerators` | `python-accelerators` | `@syncshio/kano-plugin-python-accelerators` | Python 加速向导 + 跨插件服务           |
