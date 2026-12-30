@@ -231,6 +231,28 @@ async function detectPythonExecutable(
   return ''
 }
 
+const RECIPE_SCAN_FS_CONCURRENCY = 16
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  if (!items.length) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(concurrency, items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex++
+        results[idx] = await worker(items[idx])
+      }
+    })
+  )
+  return results
+}
+
 export async function scanAppEnvironmentForRecipe(
   api: PluginApi,
   target: RecipeStudioAppTarget
@@ -249,16 +271,12 @@ export async function scanAppEnvironmentForRecipe(
       !entry.name.endsWith('.disabled')
   )
 
-  const gitFlags = await Promise.all(
-    extDirs.map(async (entry) => {
-      const extPath = resolvePath(extRoot, entry.name)
-      const [isGitRepo, hasRequirements] = await Promise.all([
-        api.fs.exists(resolvePath(extPath, '.git')),
-        api.fs.exists(resolvePath(extPath, 'requirements.txt'))
-      ])
-      return { entry, extPath, isGitRepo, hasRequirements }
-    })
-  )
+  const gitFlags = await mapWithConcurrency(extDirs, RECIPE_SCAN_FS_CONCURRENCY, async (entry) => {
+    const extPath = resolvePath(extRoot, entry.name)
+    const isGitRepo = await api.fs.exists(resolvePath(extPath, '.git'))
+    const hasRequirements = await api.fs.exists(resolvePath(extPath, 'requirements.txt'))
+    return { entry, extPath, isGitRepo, hasRequirements }
+  })
 
   const repoPaths = [
     target.appPath,

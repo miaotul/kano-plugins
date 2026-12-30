@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { PluginApi } from '@syncshio/kano-plugin-sdk'
 import {
   buildAppBundleRecipe,
   buildStandaloneRecipeFile,
@@ -6,6 +7,7 @@ import {
   DEFAULT_STUDIO_PLATFORMS,
   GENERIC_MODEL_DIRECTORIES,
   normalizeRecipeGitUrl,
+  scanAppEnvironmentForRecipe,
   type RecipeStudioForm,
   type ScannedAppEnvironment
 } from './builder'
@@ -164,5 +166,55 @@ describe('Generic Recipe Studio bundle builder', () => {
       tags: ['Python']
     })
     expect(JSON.parse(catalog.indexJson).items[0].pluginId).toBe('custom-tool')
+  })
+
+  it('bounds concurrent fs.exists calls when scanning large extension directories', async () => {
+    const count = 40
+    const entries = Array.from({ length: count }, (_, idx) => ({
+      name: `ext-${idx}`,
+      is_dir: true
+    }))
+    let active = 0
+    let maxActive = 0
+    const api = {
+      fs: {
+        exists: vi.fn(async (path: string) => {
+          if (path.endsWith('/.git') || path.endsWith('/requirements.txt')) {
+            active++
+            maxActive = Math.max(maxActive, active)
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            active--
+          }
+          return true
+        }),
+        listDir: vi.fn(async () => entries)
+      },
+      git: {
+        batchGetRepoBasicInfo: vi.fn(async (paths: string[]) =>
+          paths.map((path) => ({
+            path,
+            info: {
+              remote_url: 'https://github.com/org/repo.git',
+              current_branch: 'main',
+              current_commit: { hash: 'a'.repeat(40) }
+            }
+          }))
+        )
+      },
+      python: {
+        getRuntimeFacts: vi.fn(async () => null),
+        listPackages: vi.fn(async () => [])
+      }
+    } as unknown as PluginApi
+
+    const scanned = await scanAppEnvironmentForRecipe(api, {
+      appId: 'comfy-1',
+      appName: 'ComfyUI',
+      pluginId: 'comfyui',
+      appPath: '/app',
+      extensionDirectory: 'custom_nodes'
+    })
+    expect(scanned.extensions).toHaveLength(count)
+    expect(maxActive).toBeLessThanOrEqual(16)
   })
 })

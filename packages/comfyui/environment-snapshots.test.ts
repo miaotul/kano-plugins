@@ -249,3 +249,40 @@ it('includes backend error detail when capturing a snapshot fails to read a git 
   } as unknown as PluginApi
   await expect(captureSnapshot(apiWithoutDetail, app)).rejects.toThrow(/^读取 Git 提交失败：\/app$/)
 })
+
+it('bounds concurrent fs.exists probes when capturing snapshots with many custom nodes', async () => {
+  const count = 40
+  const entries = Array.from({ length: count }, (_, idx) => ({
+    name: `node-${idx}`,
+    is_dir: true
+  }))
+  let active = 0
+  let maxActive = 0
+  const api = {
+    git: {
+      batchGetRepoBasicInfo: vi.fn(async (paths: string[]) =>
+        paths.map((path) => ({
+          path,
+          info: { current_commit: { hash: commit }, remote_url: 'https://example.com/repo.git' }
+        }))
+      )
+    },
+    python: { freeze: vi.fn(async () => '') },
+    fs: {
+      exists: vi.fn(async (path: string) => {
+        if (path.endsWith('/.git')) {
+          active++
+          maxActive = Math.max(maxActive, active)
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          active--
+        }
+        return true
+      }),
+      listDir: vi.fn(async () => entries)
+    }
+  } as unknown as PluginApi
+
+  const snapshot = await captureSnapshot(api, app)
+  expect(snapshot.nodes).toHaveLength(count)
+  expect(maxActive).toBeLessThanOrEqual(16)
+})
