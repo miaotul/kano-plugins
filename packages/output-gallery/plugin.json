@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "output-gallery",
   "name": "资产库",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "浏览、检索与整理 ComfyUI 与 SD WebUI 的图片、视频、音频、3D 模型与文本资产，支持跨屏框选、参数检索、交互预览与对比",
   "runtime": {
     "entry": "dist/entry.js",
