@@ -2,7 +2,7 @@ import type { AppInstance, ExtensionInfo, PluginApi } from '@syncshio/kano-plugi
 import { resolvePath } from '@syncshio/kano-plugin-sdk/host'
 import { MAX_WORKFLOW_SIZE, parseWorkflowText, type Workflow } from './workflow'
 import { workflowModels, type WorkflowModel } from './workflow-models'
-import { workflowBasePath } from './workflow-service'
+import { workflowUserPath } from './workflow-service'
 
 export interface WorkflowMetaEntry {
   favorite?: boolean
@@ -51,10 +51,7 @@ export function validateWorkflowEntryName(rawName: string): string {
 }
 
 export function workflowDirectory(app: AppInstance) {
-  const user = app.params.userDirectory
-    ? resolvePath(app.path, String(app.params.userDirectory))
-    : resolvePath(workflowBasePath(app), 'user')
-  return resolvePath(user, 'default/workflows')
+  return resolvePath(workflowUserPath(app), 'default/workflows')
 }
 
 export function workflowRelativeKey(folders: readonly string[], name: string): string {

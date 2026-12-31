@@ -86,7 +86,7 @@ export const extensionMarketProvider: ExtensionMarketProvider = {
     {
       id: 'comfy-registry',
       name: 'ComfyUI Manager',
-      url: 'https://raw.githubusercontent.com/ltdrdata/ComfyUI-Manager/main/custom-node-list.json',
+      url: 'https://raw.githubusercontent.com/Comfy-Org/ComfyUI-Manager/main/custom-node-list.json',
       description: 'ComfyUI Manager 节点列表',
       type: 'json',
       transform: (data: unknown): ExtensionMarketItem[] => {

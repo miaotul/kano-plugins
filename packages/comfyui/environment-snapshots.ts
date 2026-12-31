@@ -29,6 +29,27 @@ const baseDir = (app: AppInstance) =>
 const nodeDir = (app: AppInstance) => resolvePath(baseDir(app), 'custom_nodes')
 const entryName = (node: SnapshotNode) => node.name + (node.enabled ? '' : '.disabled')
 const longOperation = { timeoutMs: 30 * 60 * 1000 }
+const SNAPSHOT_IO_CONCURRENCY = 16
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  if (!items.length) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(concurrency, items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex++
+        results[idx] = await worker(items[idx])
+      }
+    })
+  )
+  return results
+}
 
 export function snapshotInterpreter(app: AppInstance) {
   const path = app.pythonPath || app.params.pythonPath
@@ -204,21 +225,18 @@ export async function captureSnapshot(
   const fs = api.fs,
     root = nodeDir(app)
   const entries = (await fs.exists(root)) ? await fs.listDir(root) : []
-  const nodes = await Promise.all(
-    entries
-      .filter(
-        (e) =>
-          !e.name.startsWith('.') &&
-          e.name !== '__pycache__' &&
-          (e.is_dir || /\.py(?:\.disabled)?$/i.test(e.name))
-      )
-      .map(async (e) => ({
-        name: e.name.replace(/\.disabled$/, ''),
-        enabled: !e.name.endsWith('.disabled'),
-        path: resolvePath(root, e.name),
-        git: e.is_dir && (await fs.exists(resolvePath(resolvePath(root, e.name), '.git')))
-      }))
+  const candidateEntries = entries.filter(
+    (e) =>
+      !e.name.startsWith('.') &&
+      e.name !== '__pycache__' &&
+      (e.is_dir || /\.py(?:\.disabled)?$/i.test(e.name))
   )
+  const nodes = await mapWithConcurrency(candidateEntries, SNAPSHOT_IO_CONCURRENCY, async (e) => ({
+    name: e.name.replace(/\.disabled$/, ''),
+    enabled: !e.name.endsWith('.disabled'),
+    path: resolvePath(root, e.name),
+    git: e.is_dir && (await fs.exists(resolvePath(resolvePath(root, e.name), '.git')))
+  }))
   const [repos, freeze] = await Promise.all([
     api.git.batchGetRepoBasicInfo(
       [app.path, ...nodes.filter((n) => n.git).map((n) => n.path)],
@@ -280,15 +298,17 @@ export async function listSnapshots(
   const entries = (await fs.listDir(dir)).filter(
     (entry) => !entry.is_dir && validName(entry.name) && entry.name.endsWith('.json')
   )
-  const list = await Promise.all(
-    entries.map(async (entry): Promise<SnapshotListEntry> => {
+  const list = await mapWithConcurrency(
+    entries,
+    SNAPSHOT_IO_CONCURRENCY,
+    async (entry): Promise<SnapshotListEntry> => {
       try {
         const { created, note } = await readSnapshot(api, app, entry.name)
         return { file: entry.name, created, note }
       } catch (cause) {
         return { file: entry.name, created: entry.mod_time, error: String(cause) }
       }
-    })
+    }
   )
   return list.sort(
     (a, b) =>

@@ -2,15 +2,22 @@
 import { computed, reactive, ref, watch } from 'vue'
 import {
   Button,
+  CopyButton,
   Disclosure,
+  FilterChip,
   InfoTooltip,
   InputText,
   InspectorDrawer,
   KanoBadge,
+  SearchInput,
   SettingsSection,
   ToggleSwitch
 } from '@syncshio/kano-plugin-sdk/host'
-import { OFFICIAL_REPO_MIRRORS } from './catalog'
+import {
+  OFFICIAL_MIRROR_CATEGORY_LABELS,
+  OFFICIAL_REPO_MIRRORS,
+  type OfficialMirrorCategory
+} from './catalog'
 import { isPrefixRuleSource, resolveGitUrlWithConfig, resolveRawUrlWithConfig } from './resolver'
 import type { GitMirrorController, MirrorProbeState } from './state'
 
@@ -29,6 +36,12 @@ const {
   customRules,
   config
 } = props.controller
+
+const officialCollapsed = ref(true)
+const officialQuery = ref('')
+const officialCategory = ref<'all' | OfficialMirrorCategory>('all')
+const expandedOfficialIds = reactive<Record<string, boolean>>({})
+const expandedCustomIds = reactive<Record<string, boolean>>({})
 
 const githubPrefixDraft = ref(githubMirrorPrefix.value)
 const rawPrefixDraft = ref(rawMirrorPrefix.value)
@@ -119,6 +132,85 @@ function isOfficialEnabled(id: string): boolean {
   return !disabledOfficialIds.value.includes(id)
 }
 
+const enabledOfficialCount = computed(
+  () => OFFICIAL_REPO_MIRRORS.filter((entry) => isOfficialEnabled(entry.id)).length
+)
+
+const hasMultipleOfficialProviders = computed(
+  () => new Set(OFFICIAL_REPO_MIRRORS.map((entry) => entry.provider)).size > 1
+)
+
+const officialCategoryOptions = computed(() => {
+  const counts: Record<OfficialMirrorCategory, number> = {
+    comfyui: 0,
+    'sd-webui': 0,
+    shared: 0
+  }
+  for (const entry of OFFICIAL_REPO_MIRRORS) {
+    counts[entry.category] += 1
+  }
+  return [
+    { value: 'all' as const, label: '全部', count: OFFICIAL_REPO_MIRRORS.length },
+    ...(['comfyui', 'sd-webui', 'shared'] as const)
+      .filter((key) => counts[key] > 0)
+      .map((key) => ({
+        value: key,
+        label: OFFICIAL_MIRROR_CATEGORY_LABELS[key],
+        count: counts[key]
+      }))
+  ]
+})
+
+const filteredOfficialMirrors = computed(() => {
+  const keyword = officialQuery.value.trim().toLowerCase()
+  return OFFICIAL_REPO_MIRRORS.filter((entry) => {
+    if (officialCategory.value !== 'all' && entry.category !== officialCategory.value) {
+      return false
+    }
+    if (!keyword) return true
+    const haystack = [
+      entry.name,
+      entry.label,
+      entry.source,
+      ...(entry.sourceAliases ?? []),
+      entry.mirror,
+      entry.provider
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(keyword)
+  })
+})
+
+function resetOfficialFilters() {
+  officialQuery.value = ''
+  officialCategory.value = 'all'
+}
+
+function toggleOfficialDetail(id: string) {
+  expandedOfficialIds[id] = !expandedOfficialIds[id]
+}
+
+function toggleCustomDetail(id: string) {
+  expandedCustomIds[id] = !expandedCustomIds[id]
+}
+
+function formatCompactRepoRef(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    const path = parsed.pathname.replace(/^\/+/, '').replace(/\.git$/i, '')
+    if (parsed.hostname.toLowerCase() === 'github.com' && path) {
+      return path
+    }
+    if (parsed.hostname.toLowerCase() === 'jihulab.com' && path) {
+      return path
+    }
+    return path ? `${parsed.host}/${path}` : parsed.host
+  } catch {
+    return rawUrl.trim()
+  }
+}
+
 const probeStates = reactive<Record<string, MirrorProbeState>>({})
 
 async function handleProbe(key: string, url: string, kind: 'repo' | 'prefix' = 'repo') {
@@ -126,7 +218,7 @@ async function handleProbe(key: string, url: string, kind: 'repo' | 'prefix' = '
   probeStates[key] = await props.controller.probeMirror(url, kind)
 }
 
-const previewInput = ref('https://github.com/comfyanonymous/ComfyUI.git')
+const previewInput = ref('https://github.com/AUTOMATIC1111/stable-diffusion-webui.git')
 const previewResult = computed(() => {
   const input = previewInput.value.trim()
   if (!input) return null
@@ -158,6 +250,7 @@ const previewResult = computed(() => {
           <ToggleSwitch
             :model-value="enabled"
             input-id="git-mirror-enabled"
+            :pt="{ input: { 'aria-describedby': 'git-mirror-enabled-hint' } }"
             class="shrink-0"
             @update:model-value="controller.setEnabled(!!$event)"
           />
@@ -176,6 +269,7 @@ const previewResult = computed(() => {
           <ToggleSwitch
             :model-value="fallbackToOrigin"
             input-id="git-mirror-fallback"
+            :pt="{ input: { 'aria-describedby': 'git-mirror-fallback-hint' } }"
             :disabled="!enabled"
             class="shrink-0"
             @update:model-value="controller.setFallbackToOrigin(!!$event)"
@@ -183,68 +277,187 @@ const previewResult = computed(() => {
         </div>
       </div>
 
-      <SettingsSection title="官方同步镜像">
+      <SettingsSection
+        title="官方同步镜像"
+        :collapsible="true"
+        :collapsed="officialCollapsed"
+        :count="OFFICIAL_REPO_MIRRORS.length"
+        help="内置由极狐 GitLab 同步维护的 ComfyUI、SD WebUI 及常用依赖镜像，展开后可按分类筛选、单独启停或测试连通性。"
+        @toggle="officialCollapsed = !officialCollapsed"
+      >
         <template #actions>
-          <ToggleSwitch
-            :model-value="useOfficialCatalog"
-            aria-label="启用官方同步镜像目录"
-            :disabled="!enabled"
-            @update:model-value="controller.setUseOfficialCatalog(!!$event)"
-          />
+          <div class="flex items-center gap-2.5">
+            <span
+              v-if="useOfficialCatalog && enabledOfficialCount < OFFICIAL_REPO_MIRRORS.length"
+              class="text-xs tabular-nums text-text-description"
+            >
+              已启用 {{ enabledOfficialCount }}/{{ OFFICIAL_REPO_MIRRORS.length }}
+            </span>
+            <ToggleSwitch
+              :model-value="useOfficialCatalog"
+              aria-label="启用官方同步镜像目录"
+              :disabled="!enabled"
+              @update:model-value="controller.setUseOfficialCatalog(!!$event)"
+            />
+          </div>
         </template>
-        <div class="kano-settings-group">
+        <div class="kano-settings-group" :class="{ 'opacity-60': !enabled || !useOfficialCatalog }">
+          <div class="kano-settings-row space-y-2.5">
+            <SearchInput
+              v-model="officialQuery"
+              size="xs"
+              width="w-full"
+              placeholder="搜索仓库名称或地址…"
+              aria-label="搜索官方同步镜像"
+            />
+            <div class="flex flex-wrap items-center gap-1.5">
+              <FilterChip
+                v-for="cat in officialCategoryOptions"
+                :key="cat.value"
+                size="xs"
+                :label="cat.label"
+                :count="cat.count"
+                :active="officialCategory === cat.value"
+                @click="officialCategory = cat.value"
+              />
+            </div>
+          </div>
+
           <div
-            v-for="entry in OFFICIAL_REPO_MIRRORS"
-            :key="entry.id"
-            class="kano-settings-row space-y-2"
-            :class="{ 'opacity-60': !enabled || !useOfficialCatalog }"
+            v-if="!filteredOfficialMirrors.length"
+            class="kano-settings-row flex items-center justify-between gap-3"
           >
-            <div class="flex items-center justify-between gap-3">
-              <div class="flex min-w-0 items-center gap-2">
-                <span class="kano-field-label truncate">{{ entry.label }}</span>
-                <KanoBadge :label="entry.provider" size="xs" />
-              </div>
-              <div class="flex shrink-0 items-center gap-2">
+            <p class="kano-field-hint">没有匹配的官方镜像</p>
+            <Button
+              label="清空筛选"
+              size="small"
+              severity="secondary"
+              @click="resetOfficialFilters"
+            />
+          </div>
+
+          <div v-else class="max-h-72 overflow-y-auto divide-y divide-border-light">
+            <div
+              v-for="entry in filteredOfficialMirrors"
+              :key="entry.id"
+              class="px-3.5 py-2.5 transition-colors"
+              :class="{ 'opacity-60': !isOfficialEnabled(entry.id) }"
+            >
+              <div class="flex items-center gap-2">
                 <Button
-                  label="测试"
+                  type="button"
                   text
                   size="small"
                   severity="secondary"
-                  :loading="probeStates[entry.id]?.testing"
-                  @click="handleProbe(entry.id, entry.mirror)"
+                  class="!size-6 !min-h-0 shrink-0 !p-0"
+                  :icon="
+                    expandedOfficialIds[entry.id]
+                      ? 'i-lucide-chevron-down'
+                      : 'i-lucide-chevron-right'
+                  "
+                  :aria-expanded="Boolean(expandedOfficialIds[entry.id])"
+                  :aria-label="`${expandedOfficialIds[entry.id] ? '收起' : '展开'} ${entry.name} 地址详情`"
+                  @click="toggleOfficialDetail(entry.id)"
                 />
-                <ToggleSwitch
-                  :model-value="isOfficialEnabled(entry.id)"
-                  :aria-label="`启用 ${entry.label}`"
-                  :disabled="!enabled || !useOfficialCatalog"
-                  @update:model-value="controller.toggleOfficialMirror(entry.id, !!$event)"
-                />
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate text-sm font-medium text-text-base">{{
+                      entry.name
+                    }}</span>
+                    <KanoBadge
+                      v-if="hasMultipleOfficialProviders"
+                      :label="entry.provider"
+                      size="xs"
+                    />
+                    <span
+                      v-if="
+                        probeStates[entry.id] &&
+                        !probeStates[entry.id].testing &&
+                        probeStates[entry.id].ok
+                      "
+                      class="shrink-0 text-xs tabular-nums text-success"
+                      role="status"
+                    >
+                      {{ probeStates[entry.id].latencyMs }} ms
+                    </span>
+                  </div>
+                  <p
+                    class="truncate font-mono text-xs text-text-secondary"
+                    :title="`${entry.source} → ${entry.mirror}`"
+                  >
+                    {{ formatCompactRepoRef(entry.source) }} →
+                    {{ formatCompactRepoRef(entry.mirror) }}
+                  </p>
+                </div>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    label="测试"
+                    text
+                    size="small"
+                    severity="secondary"
+                    :loading="probeStates[entry.id]?.testing"
+                    @click="handleProbe(entry.id, entry.mirror)"
+                  />
+                  <ToggleSwitch
+                    :model-value="isOfficialEnabled(entry.id)"
+                    :aria-label="`启用 ${entry.name}`"
+                    :disabled="!enabled || !useOfficialCatalog"
+                    @update:model-value="controller.toggleOfficialMirror(entry.id, !!$event)"
+                  />
+                </div>
+              </div>
+
+              <p
+                v-if="
+                  probeStates[entry.id] &&
+                  !probeStates[entry.id].testing &&
+                  !probeStates[entry.id].ok
+                "
+                class="mt-1.5 pl-8 text-xs text-danger"
+                role="status"
+              >
+                连通失败：{{ probeStates[entry.id].error }}
+              </p>
+
+              <div
+                v-if="expandedOfficialIds[entry.id]"
+                class="mt-2 ml-8 rounded-lg bg-surface-subtle/75 px-3 py-2 text-xs"
+              >
+                <dl class="space-y-1.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                      <dt class="text-text-muted">上游</dt>
+                      <dd class="break-all font-mono text-text-secondary">{{ entry.source }}</dd>
+                    </div>
+                    <CopyButton :text="entry.source" :label="`复制 ${entry.name} 上游地址`" />
+                  </div>
+                  <div v-if="entry.sourceAliases?.length" class="min-w-0">
+                    <dt class="text-text-muted">兼容别名</dt>
+                    <dd
+                      v-for="alias in entry.sourceAliases"
+                      :key="alias"
+                      class="break-all font-mono text-text-secondary"
+                    >
+                      {{ alias }}
+                    </dd>
+                  </div>
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                      <dt class="text-text-muted">镜像（{{ entry.provider }}）</dt>
+                      <dd class="break-all font-mono text-text-base">{{ entry.mirror }}</dd>
+                    </div>
+                    <CopyButton :text="entry.mirror" :label="`复制 ${entry.name} 镜像地址`" />
+                  </div>
+                </dl>
               </div>
             </div>
-            <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-              <dt class="text-text-muted">上游</dt>
-              <dd class="break-all font-mono text-text-secondary">{{ entry.source }}</dd>
-              <dt class="text-text-muted">镜像</dt>
-              <dd class="break-all font-mono text-text-base">{{ entry.mirror }}</dd>
-            </dl>
-            <p
-              v-if="probeStates[entry.id] && !probeStates[entry.id].testing"
-              class="text-xs tabular-nums"
-              :class="probeStates[entry.id].ok ? 'text-success' : 'text-danger'"
-              role="status"
-            >
-              {{
-                probeStates[entry.id].ok
-                  ? `连通正常 · ${probeStates[entry.id].latencyMs} ms`
-                  : `连通失败：${probeStates[entry.id].error}`
-              }}
-            </p>
           </div>
         </div>
       </SettingsSection>
 
       <SettingsSection
         title="自定义镜像规则"
+        :count="customRules.length || undefined"
         help="支持单仓库精确映射（如 https://github.com/owner/repo）或以 / 结尾的组织与域名前缀映射（insteadOf）。优先级高于官方目录。"
       >
         <template #actions>
@@ -312,74 +525,128 @@ const previewResult = computed(() => {
           </div>
 
           <div
-            v-for="rule in customRules"
-            :key="rule.id"
-            class="kano-settings-row space-y-2"
-            :class="{ 'opacity-60': !enabled || !rule.enabled }"
+            v-if="customRules.length"
+            class="max-h-64 overflow-y-auto divide-y divide-border-light"
           >
-            <div class="flex items-center justify-between gap-3">
-              <div class="flex min-w-0 items-center gap-2">
-                <span class="kano-field-label truncate">
-                  {{ rule.label || (isPrefixRuleSource(rule.source) ? '前缀映射' : '仓库映射') }}
-                </span>
-                <KanoBadge :label="isPrefixRuleSource(rule.source) ? '前缀' : '仓库'" size="xs" />
-              </div>
-              <div class="flex shrink-0 items-center gap-1.5">
+            <div
+              v-for="rule in customRules"
+              :key="rule.id"
+              class="px-3.5 py-2.5 transition-colors"
+              :class="{ 'opacity-60': !enabled || !rule.enabled }"
+            >
+              <div class="flex items-center gap-2">
                 <Button
-                  label="测试"
+                  type="button"
                   text
                   size="small"
                   severity="secondary"
-                  :loading="probeStates[rule.id]?.testing"
-                  @click="
-                    handleProbe(
-                      rule.id,
-                      rule.mirror,
-                      isPrefixRuleSource(rule.source) ? 'prefix' : 'repo'
-                    )
+                  class="!size-6 !min-h-0 shrink-0 !p-0"
+                  :icon="
+                    expandedCustomIds[rule.id] ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'
                   "
+                  :aria-expanded="Boolean(expandedCustomIds[rule.id])"
+                  :aria-label="`${expandedCustomIds[rule.id] ? '收起' : '展开'} ${rule.label || rule.source} 地址详情`"
+                  @click="toggleCustomDetail(rule.id)"
                 />
-                <ToggleSwitch
-                  :model-value="rule.enabled"
-                  :aria-label="`启用规则 ${rule.label || rule.source}`"
-                  :disabled="!enabled"
-                  @update:model-value="controller.toggleCustomRule(rule.id, !!$event)"
-                />
-                <Button
-                  icon="i-lucide-trash-2"
-                  text
-                  size="small"
-                  severity="danger"
-                  :aria-label="`删除规则 ${rule.label || rule.source}`"
-                  @click="controller.removeCustomRule(rule.id)"
-                />
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate text-sm font-medium text-text-base">
+                      {{
+                        rule.label || (isPrefixRuleSource(rule.source) ? '前缀映射' : '仓库映射')
+                      }}
+                    </span>
+                    <KanoBadge v-if="isPrefixRuleSource(rule.source)" label="前缀" size="xs" />
+                    <span
+                      v-if="
+                        probeStates[rule.id] &&
+                        !probeStates[rule.id].testing &&
+                        probeStates[rule.id].ok
+                      "
+                      class="shrink-0 text-xs tabular-nums text-success"
+                      role="status"
+                    >
+                      {{ probeStates[rule.id].latencyMs }} ms
+                    </span>
+                  </div>
+                  <p
+                    class="truncate font-mono text-xs text-text-secondary"
+                    :title="`${rule.source} → ${rule.mirror}`"
+                  >
+                    {{ formatCompactRepoRef(rule.source) }} →
+                    {{ formatCompactRepoRef(rule.mirror) }}
+                  </p>
+                </div>
+                <div class="flex shrink-0 items-center gap-1">
+                  <Button
+                    label="测试"
+                    text
+                    size="small"
+                    severity="secondary"
+                    :loading="probeStates[rule.id]?.testing"
+                    @click="
+                      handleProbe(
+                        rule.id,
+                        rule.mirror,
+                        isPrefixRuleSource(rule.source) ? 'prefix' : 'repo'
+                      )
+                    "
+                  />
+                  <ToggleSwitch
+                    :model-value="rule.enabled"
+                    :aria-label="`启用规则 ${rule.label || rule.source}`"
+                    :disabled="!enabled"
+                    @update:model-value="controller.toggleCustomRule(rule.id, !!$event)"
+                  />
+                  <Button
+                    icon="i-lucide-trash-2"
+                    text
+                    size="small"
+                    severity="danger"
+                    :aria-label="`删除规则 ${rule.label || rule.source}`"
+                    @click="controller.removeCustomRule(rule.id)"
+                  />
+                </div>
+              </div>
+
+              <p
+                v-if="
+                  probeStates[rule.id] && !probeStates[rule.id].testing && !probeStates[rule.id].ok
+                "
+                class="mt-1.5 pl-8 text-xs text-danger"
+                role="status"
+              >
+                连通失败：{{ probeStates[rule.id].error }}
+              </p>
+
+              <div
+                v-if="expandedCustomIds[rule.id]"
+                class="mt-2 ml-8 rounded-lg bg-surface-subtle/75 px-3 py-2 text-xs"
+              >
+                <dl class="space-y-1.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                      <dt class="text-text-muted">上游</dt>
+                      <dd class="break-all font-mono text-text-secondary">{{ rule.source }}</dd>
+                    </div>
+                    <CopyButton :text="rule.source" label="复制源地址" />
+                  </div>
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                      <dt class="text-text-muted">镜像</dt>
+                      <dd class="break-all font-mono text-text-base">{{ rule.mirror }}</dd>
+                    </div>
+                    <CopyButton :text="rule.mirror" label="复制镜像地址" />
+                  </div>
+                </dl>
               </div>
             </div>
-            <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-              <dt class="text-text-muted">上游</dt>
-              <dd class="break-all font-mono text-text-secondary">{{ rule.source }}</dd>
-              <dt class="text-text-muted">镜像</dt>
-              <dd class="break-all font-mono text-text-base">{{ rule.mirror }}</dd>
-            </dl>
-            <p
-              v-if="probeStates[rule.id] && !probeStates[rule.id].testing"
-              class="text-xs tabular-nums"
-              :class="probeStates[rule.id].ok ? 'text-success' : 'text-danger'"
-              role="status"
-            >
-              {{
-                probeStates[rule.id].ok
-                  ? `连通正常 · ${probeStates[rule.id].latencyMs} ms`
-                  : `连通失败：${probeStates[rule.id].error}`
-              }}
-            </p>
           </div>
         </div>
       </SettingsSection>
 
       <SettingsSection
         title="通用 GitHub 加速"
-        help="用于兜底未收录在精确镜像表里的 GitHub 仓库与 ComfyUI 自定义节点。"
+        help="用于兜底未收录在精确镜像表里的 GitHub 仓库与自定义节点。"
       >
         <div class="kano-settings-group">
           <div class="kano-settings-row space-y-2">
@@ -398,6 +665,7 @@ const previewResult = computed(() => {
               v-model="githubPrefixDraft"
               class="w-full font-mono"
               placeholder="https://ghfast.top"
+              aria-describedby="git-mirror-gh-prefix-hint"
               :disabled="!enabled || savingPrefixes"
             />
           </div>
@@ -417,6 +685,7 @@ const previewResult = computed(() => {
               v-model="rawPrefixDraft"
               class="w-full font-mono"
               placeholder="留空则复用 GitHub 反代前缀"
+              aria-describedby="git-mirror-raw-prefix-hint"
               :disabled="!enabled || savingPrefixes"
             />
           </div>
@@ -457,7 +726,7 @@ const previewResult = computed(() => {
               id="git-mirror-preview-url"
               v-model="previewInput"
               class="w-full font-mono"
-              placeholder="https://github.com/comfyanonymous/ComfyUI.git"
+              placeholder="https://github.com/AUTOMATIC1111/stable-diffusion-webui.git"
             />
           </div>
           <div class="rounded-lg bg-surface-subtle p-3 text-xs">

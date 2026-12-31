@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { OFFICIAL_REPO_MIRRORS } from './catalog'
 import {
   buildMirrorStatusSummary,
   DEFAULT_GIT_MIRROR_CONFIG,
@@ -102,6 +103,77 @@ describe('git-mirror resolver engine', () => {
       resolveGitUrlWithConfig('https://github.com/Fannovel16/comfyui_controlnet_aux.git', {
         ...DEFAULT_GIT_MIRROR_CONFIG,
         disabledOfficialIds: ['comfyui-controlnet-aux-jihulab']
+      })
+    ).toBeNull()
+  })
+
+  it('matches official SD WebUI, Forge, and dependency JiHuLab mirrors including upstream aliases', () => {
+    const cases: Array<[string, string, string]> = [
+      [
+        'https://github.com/AUTOMATIC1111/stable-diffusion-webui.git',
+        'https://jihulab.com/hanamizuki/stable-diffusion-webui.git',
+        'Stable Diffusion WebUI（极狐镜像）'
+      ],
+      [
+        'https://github.com/AUTOMATIC1111/stable-diffusion-webui-assets.git',
+        'https://jihulab.com/hanamizuki/stable-diffusion-webui-assets.git',
+        'SD WebUI Assets（极狐镜像）'
+      ],
+      [
+        'https://github.com/Haoming02/sd-webui-forge-classic.git',
+        'https://jihulab.com/hanamizuki/sd-webui-forge-classic.git',
+        'SD WebUI Forge Classic / Neo（极狐镜像）'
+      ],
+      [
+        'https://github.com/lllyasviel/stable-diffusion-webui-forge.git',
+        'https://jihulab.com/hanamizuki/stable-diffusion-webui-forge.git',
+        'SD WebUI Forge（极狐镜像）'
+      ],
+      [
+        'https://github.com/w-e-w/stablediffusion.git',
+        'https://jihulab.com/hunter0726/stablediffusion.git',
+        'Stable Diffusion（极狐镜像）'
+      ],
+      [
+        'https://github.com/Stability-AI/stablediffusion.git',
+        'https://jihulab.com/hunter0726/stablediffusion.git',
+        'Stable Diffusion（极狐镜像）'
+      ],
+      [
+        'https://github.com/crowsonkb/k-diffusion.git',
+        'https://jihulab.com/hunter0726/k-diffusion.git',
+        'k-diffusion（极狐镜像）'
+      ],
+      [
+        'https://github.com/salesforce/BLIP.git',
+        'https://jihulab.com/hunter0726/BLIP.git',
+        'BLIP（极狐镜像）'
+      ],
+      [
+        'https://github.com/openai/CLIP.git',
+        'https://jihulab.com/hunter0726/CLIP.git',
+        'OpenAI CLIP（极狐镜像）'
+      ],
+      [
+        'https://github.com/mlfoundations/open_clip.git',
+        'https://jihulab.com/hunter0726/open_clip.git',
+        'OpenCLIP（极狐镜像）'
+      ]
+    ]
+
+    for (const [source, mirrorUrl, label] of cases) {
+      expect(resolveGitUrlWithConfig(source, DEFAULT_GIT_MIRROR_CONFIG)).toEqual({
+        mirrorUrl,
+        canonicalUrl: source,
+        label,
+        fallbackToOrigin: true
+      })
+    }
+
+    expect(
+      resolveGitUrlWithConfig('https://github.com/Stability-AI/stablediffusion.git', {
+        ...DEFAULT_GIT_MIRROR_CONFIG,
+        disabledOfficialIds: ['stablediffusion-jihulab']
       })
     ).toBeNull()
   })
@@ -318,10 +390,11 @@ describe('git-mirror resolver engine', () => {
   })
 
   it('produces concise status summaries', () => {
+    const count = OFFICIAL_REPO_MIRRORS.length
     expect(buildMirrorStatusSummary(DEFAULT_GIT_MIRROR_CONFIG)).toEqual({
       enabled: true,
-      summary: '已开启 · 3 条镜像规则',
-      repoMirrorCount: 3,
+      summary: `已开启 · ${count} 条镜像规则`,
+      repoMirrorCount: count,
       prefixMirror: undefined
     })
 
@@ -332,8 +405,8 @@ describe('git-mirror resolver engine', () => {
       })
     ).toEqual({
       enabled: true,
-      summary: '已开启 · 3 条镜像规则 + GitHub 前缀',
-      repoMirrorCount: 3,
+      summary: `已开启 · ${count} 条镜像规则 + GitHub 前缀`,
+      repoMirrorCount: count,
       prefixMirror: 'https://ghfast.top'
     })
 
