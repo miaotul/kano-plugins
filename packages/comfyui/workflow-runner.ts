@@ -299,7 +299,7 @@ export function compileWorkflowToPrompt(
       unsupportedNodes.push({
         id,
         type: node.type,
-        reason: '包含未展开子图节点，请保存并在 WebUI 中运行'
+        reason: '包含未展开子图节点，请发送到 WebUI 中运行'
       })
     }
   }

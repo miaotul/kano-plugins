@@ -14,7 +14,23 @@ import {
 const NODE_MAP_URL =
   'https://raw.githubusercontent.com/Comfy-Org/ComfyUI-Manager/main/extension-node-map.json'
 const OBJECT_INFO_CONCURRENCY = 6
+const WORKFLOW_ASSET_EXTENSION =
+  /\.(?:png|webp|jpe?g|gif|avif|bmp|tiff?|mp4|webm|mov|mkv|avi|m4v|flac|mp3|wav|ogg|opus|m4a|aac|glb|gltf|json)$/i
 export const workflowExtensionConfig = { directory: 'custom_nodes', supportsToggle: true }
+
+type AppsWithWebviewScript = PluginApi['apps'] & {
+  executeWebviewScript?: <T = unknown>(
+    appId: string,
+    script: string,
+    options?: { openTab?: boolean; userGesture?: boolean; timeoutMs?: number }
+  ) => Promise<T>
+}
+
+export function workflowDisplayStem(rawName: string): string {
+  const base = (rawName.split(/[\\/]/).pop() || 'workflow').trim()
+  const stripped = base.replace(WORKFLOW_ASSET_EXTENSION, '').trim()
+  return stripped || 'workflow'
+}
 
 export function workflowBasePath(app: AppInstance): string {
   return resolvePath(app.path, String(app.params.baseDirectory || app.path))
@@ -40,8 +56,7 @@ export async function saveWorkflow(
   workflow: Workflow
 ): Promise<string> {
   if (app.status !== 'running') throw new Error('请先启动 ComfyUI 再保存工作流')
-  const name = (workflow.name.split(/[\\/]/).pop() || 'workflow')
-    .replace(/\.(json|png)$/i, '')
+  const name = workflowDisplayStem(workflow.name)
     .replace(/[^\p{L}\p{N} _.-]/gu, '_')
     .slice(0, 64)
   const filename = `${name || 'workflow'}-${crypto.randomUUID().slice(0, 8)}.json`
@@ -54,6 +69,106 @@ export async function saveWorkflow(
   if (response.status_code < 200 || response.status_code >= 300)
     throw new Error(`保存工作流失败（HTTP ${response.status_code}）${response.body.slice(0, 256)}`)
   return path
+}
+
+export function buildComfyWebuiLoadScript(workflow: Workflow, timeoutMs = 15_000): string {
+  const stem = workflowDisplayStem(workflow.name)
+  const fileName = `${stem}.json`
+  const safeJson = (value: unknown) =>
+    JSON.stringify(value)
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029')
+  const payloadJson = safeJson(workflow.source)
+  const formatJson = safeJson(workflow.format)
+  const stemJson = safeJson(stem)
+  const fileNameJson = safeJson(fileName)
+  const waitBudget = Math.max(500, Math.floor(timeoutMs))
+
+  return `(async () => {
+    try {
+      const deadline = Date.now() + ${waitBudget};
+      const hasRegisteredNodes = () => {
+        const reg = window.LiteGraph?.registered_node_types;
+        if (!reg || typeof reg !== 'object') return true;
+        return 'KSampler' in reg || Object.keys(reg).length > 10;
+      };
+      const isReady = (app) =>
+        Boolean(
+          app &&
+            typeof app === 'object' &&
+            typeof app.loadGraphData === 'function' &&
+            (app.rootGraph || app.graph) &&
+            app.canvas &&
+            (!('vueAppReady' in app) || app.vueAppReady === true) &&
+            hasRegisteredNodes()
+        );
+      while (!isReady(window.app)) {
+        if (Date.now() >= deadline) {
+          return {
+            ok: false,
+            error: window.app
+              ? 'ComfyUI 前端正在初始化画布与节点，请稍后再试'
+              : '当前 WebUI 页面未检测到 ComfyUI 画布实例'
+          };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+      const app = window.app;
+      const payload = ${payloadJson};
+      const format = ${formatJson};
+      const stem = ${stemJson};
+      const fileName = ${fileNameJson};
+      if (format === 'prompt') {
+        if (typeof app.loadApiJson === 'function') {
+          const outcome = await app.loadApiJson(payload, stem);
+          if (outcome === false) {
+            return { ok: false, error: 'ComfyUI 未能载入该 API 格式工作流' };
+          }
+        } else if (typeof app.handleFile === 'function') {
+          await app.handleFile(
+            new File([JSON.stringify(payload)], fileName, { type: 'application/json' })
+          );
+        } else {
+          return { ok: false, error: '当前 ComfyUI 版本不支持直接载入 API 格式工作流' };
+        }
+      } else {
+        const outcome = await app.loadGraphData(payload, true, true, stem);
+        if (outcome === false) {
+          return { ok: false, error: 'ComfyUI 未能载入该工作流' };
+        }
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  })()`
+}
+
+export async function openWorkflowInWebui(
+  api: PluginApi,
+  app: AppInstance,
+  workflow: Workflow,
+  options?: { timeoutMs?: number }
+): Promise<void> {
+  if (app.status !== 'running') throw new Error('请先启动 ComfyUI 再发送到 WebUI')
+  const executeWebviewScript = (api.apps as AppsWithWebviewScript).executeWebviewScript
+  if (typeof executeWebviewScript !== 'function') {
+    throw new Error('当前 Kano 客户端版本不支持直接发送工作流到 WebUI，请更新客户端')
+  }
+  const timeoutMs = Math.max(1500, options?.timeoutMs ?? 30_000)
+  const innerWaitMs = Math.min(15_000, Math.max(500, Math.floor(timeoutMs * 0.6)))
+  const script = buildComfyWebuiLoadScript(workflow, innerWaitMs)
+  const result = await executeWebviewScript<{ ok?: boolean; error?: string } | null>(
+    app.id,
+    script,
+    { openTab: true, userGesture: true, timeoutMs }
+  )
+  if (!result || result.ok !== true) {
+    throw new Error(result?.error || '未能将工作流载入 ComfyUI WebUI')
+  }
 }
 
 export function collectWorkflowNodeTypes(workflow: Workflow): string[] {

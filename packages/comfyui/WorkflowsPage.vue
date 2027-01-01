@@ -44,7 +44,12 @@ import {
   type WorkflowMetaEntry,
   type WorkflowMetaMap
 } from './workflow-library'
-import { workflowBasePath, workflowExtensionConfig } from './workflow-service'
+import {
+  openWorkflowInWebui,
+  workflowBasePath,
+  workflowDisplayStem,
+  workflowExtensionConfig
+} from './workflow-service'
 import WorkflowPreviewDialog from './WorkflowPreviewDialog.vue'
 
 type Entry = Awaited<ReturnType<typeof listWorkflowDirectory>>[number]
@@ -295,8 +300,10 @@ const removing = ref('')
 const loading = ref(false)
 const hasLoaded = ref(false)
 const opening = ref('')
+const sendingWebuiPath = ref('')
 const error = ref('')
 let generation = 0
+let sendGeneration = 0
 let lastLoadedAppId = ''
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 function modified(value: string) {
@@ -316,6 +323,8 @@ const metaNoteInput = ref('')
 watch(
   [() => props.app.id, root],
   ([nextAppId]) => {
+    sendGeneration++
+    sendingWebuiPath.value = ''
     if (nextAppId !== lastLoadedAppId) {
       hasLoaded.value = false
       entries.value = []
@@ -342,13 +351,17 @@ watch(
 onActivated(() => {
   if (hasLoaded.value) void refresh({ keepData: true, silent: true })
 })
-onBeforeUnmount(() => generation++)
+onBeforeUnmount(() => {
+  generation++
+  sendGeneration++
+})
 
 async function refresh(options?: { keepData?: boolean; silent?: boolean }) {
   const current = ++generation
   const silent = options?.silent ?? false
   if (!silent) {
     opening.value = ''
+    sendingWebuiPath.value = ''
     removing.value = ''
     target.value = undefined
     preview.value = undefined
@@ -410,6 +423,29 @@ async function open(item: Entry, initialMode: 'preview' | 'run' = 'preview') {
     if (current === generation) error.value = String(reason)
   } finally {
     if (current === generation) opening.value = ''
+  }
+}
+
+async function sendEntryToWebui(item: Entry) {
+  if (item.is_dir || removing.value || opening.value || sendingWebuiPath.value || importing.value) {
+    return
+  }
+  const current = ++sendGeneration
+  sendingWebuiPath.value = item.path
+  error.value = ''
+  try {
+    const wf = await readSavedWorkflow(props.api, item.path, item.name)
+    if (current !== sendGeneration) return
+    await openWorkflowInWebui(props.api, props.app, wf)
+    if (current === sendGeneration) {
+      props.api.ui?.toast?.success('已发送工作流到 WebUI', workflowDisplayStem(wf.name))
+    }
+  } catch (reason) {
+    if (current === sendGeneration) {
+      error.value = reason instanceof Error ? reason.message : String(reason)
+    }
+  } finally {
+    if (sendingWebuiPath.value === item.path) sendingWebuiPath.value = ''
   }
 }
 
@@ -764,7 +800,9 @@ function clearAllFilters() {
         v-for="entry in visibleEntries"
         :key="entry.path"
         class="relative transition-colors hover:bg-bg-hover"
-        :actions-open="opening === entry.path || removing === entry.path"
+        :actions-open="
+          opening === entry.path || removing === entry.path || sendingWebuiPath === entry.path
+        "
       >
         <template #leading>
           <img
@@ -809,13 +847,25 @@ function clearAllFilters() {
           <div class="relative z-10 flex items-center gap-0.5">
             <Button
               v-if="!entry.is_dir && app.status === 'running'"
+              icon="i-lucide-send"
+              size="small"
+              text
+              severity="secondary"
+              title="发送到 WebUI"
+              :aria-label="'发送到 WebUI ' + entry.name"
+              :loading="sendingWebuiPath === entry.path"
+              :disabled="!!removing || !!opening || !!sendingWebuiPath || importing"
+              @click="sendEntryToWebui(entry)"
+            />
+            <Button
+              v-if="!entry.is_dir && app.status === 'running'"
               icon="i-lucide-play"
               size="small"
               text
               severity="secondary"
               title="表单运行"
               :aria-label="'表单运行 ' + entry.name"
-              :disabled="!!removing || !!opening || importing"
+              :disabled="!!removing || !!opening || !!sendingWebuiPath || importing"
               @click="open(entry, 'run')"
             />
             <Button
@@ -991,13 +1041,25 @@ function clearAllFilters() {
         <div class="flex items-center justify-end gap-0.5 border-t border-border-light px-2 py-1">
           <Button
             v-if="!entry.is_dir && app.status === 'running'"
+            icon="i-lucide-send"
+            size="small"
+            text
+            severity="secondary"
+            title="发送到 WebUI"
+            :aria-label="'发送到 WebUI ' + entry.name"
+            :loading="sendingWebuiPath === entry.path"
+            :disabled="!!removing || !!opening || !!sendingWebuiPath || importing"
+            @click="sendEntryToWebui(entry)"
+          />
+          <Button
+            v-if="!entry.is_dir && app.status === 'running'"
             icon="i-lucide-play"
             size="small"
             text
             severity="secondary"
             title="表单运行"
             :aria-label="'表单运行 ' + entry.name"
-            :disabled="!!removing || !!opening || importing"
+            :disabled="!!removing || !!opening || !!sendingWebuiPath || importing"
             @click="open(entry, 'run')"
           />
           <Button

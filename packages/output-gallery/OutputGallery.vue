@@ -847,7 +847,13 @@ function sourceForFile(target: OutputFile): GallerySource {
     }
   }
   if (target.hasWorkflow || target.sourceFormat === 'comfyui') {
-    const comfy = (props.instances ?? []).find((inst) => inst.pluginId === 'comfyui')
+    const comfyInstances = (props.instances ?? []).filter((inst) => inst.pluginId === 'comfyui')
+    const runningIds = new Set(
+      (props.api.apps?.list?.('comfyui') ?? [])
+        .filter((item) => item.status === 'running')
+        .map((item) => item.id)
+    )
+    const comfy = comfyInstances.find((inst) => runningIds.has(inst.appId)) ?? comfyInstances[0]
     if (comfy) return comfy.source
   }
   return props.source

@@ -9,6 +9,7 @@ import {
 } from '@syncshio/kano-plugin-sdk/testing'
 import { parseWorkflow } from './workflow'
 import WorkflowModels from './WorkflowModels.vue'
+import WorkflowOutputActions from './WorkflowOutputActions.vue'
 import WorkflowPreview from './WorkflowPreview.vue'
 import WorkflowParameters from './WorkflowParameters.vue'
 import WorkflowGraph from './WorkflowGraph.vue'
@@ -23,7 +24,10 @@ const mocks = vi.hoisted(() => ({
   post: vi.fn(),
   start: vi.fn(),
   restart: vi.fn(),
-  tab: vi.fn()
+  tab: vi.fn(),
+  webviewScript: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastException: vi.fn()
 }))
 const app = {
   id: 'target',
@@ -40,7 +44,19 @@ const api = {
   extensions: { defaultScan: vi.fn(), toggle: vi.fn() },
   models: { list: mocks.list, openMarket: mocks.market },
   downloads: { enqueue: mocks.queue },
-  apps: { list: () => [app], start: mocks.start, restart: mocks.restart, openTab: mocks.tab }
+  ui: {
+    toast: {
+      success: mocks.toastSuccess,
+      exception: mocks.toastException
+    }
+  },
+  apps: {
+    list: () => [app],
+    start: mocks.start,
+    restart: mocks.restart,
+    openTab: mocks.tab,
+    executeWebviewScript: mocks.webviewScript
+  }
 } as unknown as import('@syncshio/kano-plugin-sdk').PluginApi
 vi.mock('@syncshio/kano-plugin-sdk/host', async (load) => ({
   ...(await load<typeof import('@syncshio/kano-plugin-sdk/host')>()),
@@ -160,19 +176,54 @@ it('opens node parameters from the canvas and hands a successfully saved workflo
   expect(mocks.httpGet).toHaveBeenCalledWith('http://server:8188/object_info/VAELoader', {
     headers: { Accept: 'application/json' }
   })
-  expect(button(root, '保存工作流并打开 WebUI').props.severity).toBeUndefined()
+  expect(button(root, '发送到 WebUI').props.severity).toBeUndefined()
+  expect(button(root, '保存到工作流库').props.severity).toBe('secondary')
   expect(button(root, '重启 ComfyUI').props.severity).toBe('secondary')
   await click(button(root, '重启 ComfyUI'))
   expect(mocks.restart).toHaveBeenCalledWith(app.id)
+
+  // Secondary save-to-library writes once without closing preview.
   mocks.post.mockResolvedValue({ status_code: 200, body: '' })
-  mocks.tab.mockRejectedValueOnce(new Error('tab failed'))
-  await click(button(root, '保存工作流并打开 WebUI'))
-  expect(root.content).toContain('tab failed')
-  expect(close).not.toHaveBeenCalled()
-  await click(button(root, '打开 WebUI'))
+  await click(button(root, '保存到工作流库'))
   expect(mocks.post).toHaveBeenCalledTimes(1)
-  expect(mocks.tab).toHaveBeenCalledWith(app.id, 'webview')
+  expect(button(root, '已保存到工作流库')).toBeDefined()
+  expect(close).not.toHaveBeenCalled()
+
+  // Primary send-to-WebUI loads directly in memory without another /userdata write.
+  mocks.webviewScript.mockRejectedValueOnce(new Error('webview failed'))
+  await click(button(root, '发送到 WebUI'))
+  expect(root.content).toContain('webview failed')
+  expect(close).not.toHaveBeenCalled()
+  mocks.webviewScript.mockResolvedValueOnce({ ok: true })
+  await click(button(root, '发送到 WebUI'))
+  expect(mocks.post).toHaveBeenCalledTimes(1)
+  expect(mocks.webviewScript).toHaveBeenCalledTimes(2)
   expect(close).toHaveBeenCalledOnce()
+
+  cleanupMountedPluginComponents()
+})
+
+it('sends gallery output workflows directly to WebUI without writing files to workflows folder', async () => {
+  const close = vi.fn()
+  mocks.webviewScript.mockResolvedValueOnce({ ok: true })
+  const root = mount(WorkflowOutputActions, {
+    api,
+    app,
+    workflow: parseWorkflow({ nodes: [{ id: 1, type: 'KSampler' }] }, 'ComfyUI_00042_.png'),
+    disabled: false,
+    onClose: close
+  })
+  expect(root.content).not.toContain('保存并打开 WebUI')
+  await click(button(root, '发送到 WebUI'))
+  expect(mocks.post).not.toHaveBeenCalled()
+  expect(mocks.webviewScript).toHaveBeenCalledWith(
+    app.id,
+    expect.stringContaining('ComfyUI_00042_'),
+    expect.objectContaining({ openTab: true, userGesture: true })
+  )
+  expect(mocks.toastSuccess).toHaveBeenCalledWith('已发送工作流到 WebUI', 'ComfyUI_00042_')
+  expect(close).toHaveBeenCalledOnce()
+  cleanupMountedPluginComponents()
 })
 
 it('expands structured parameters and offers the full value for non-empty strings and numbers', async () => {
@@ -236,14 +287,29 @@ it('filters the current workflow directory and only trashes its file after confi
   const folder = { name: 'Nested', is_dir: true, size: 0 }
   const fsApi = {
     exists: vi.fn().mockResolvedValue(true),
+    stat: vi.fn().mockResolvedValue({ size: 1536 }),
     listDir: vi.fn().mockResolvedValueOnce([folder]).mockResolvedValueOnce([file]),
     trash: vi.fn().mockRejectedValueOnce(new Error('文件被占用')).mockResolvedValueOnce(undefined),
-    readFile: vi.fn()
+    readFile: vi.fn().mockResolvedValue(JSON.stringify({ nodes: [{ id: 1, type: 'KSampler' }] }))
   }
-  const root = mount(WorkflowsPage, { app, api: { fs: fsApi } })
+  const root = mount(WorkflowsPage, {
+    app,
+    api: { fs: fsApi, apps: api.apps, ui: api.ui }
+  })
   await vi.waitFor(() => expect(root.content).toContain('Nested'))
   await click(button(root, '打开目录 Nested'))
   await vi.waitFor(() => expect(root.content).toContain('1.5 KiB'))
+  mocks.webviewScript.mockResolvedValueOnce({ ok: true })
+  await click(button(root, '发送到 WebUI Scene.json'))
+  await vi.waitFor(() =>
+    expect(mocks.webviewScript).toHaveBeenCalledWith(
+      app.id,
+      expect.stringContaining('Scene'),
+      expect.objectContaining({ openTab: true })
+    )
+  )
+  expect(fsApi.readFile).toHaveBeenCalledWith('/app/user/default/workflows/Nested/Scene.json')
+  fsApi.readFile.mockClear()
   expect(root.find((n) => n.tag === 'time')?.props.datetime).toBe(file.mod_time)
   const search = root.find(
     (n) => n.props['aria-label'] === '搜索工作流文件名' && n.tag === 'input'

@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseWorkflow } from './workflow'
 import {
+  buildComfyWebuiLoadScript,
   checkWorkflowNodes,
   collectWorkflowNodeTypes,
   fetchComfyObjectInfo,
+  openWorkflowInWebui,
   resolveWorkflowNodes,
   saveWorkflow,
-  enableWorkflowExtension
+  enableWorkflowExtension,
+  workflowDisplayStem
 } from './workflow-service'
 
 const mocks = vi.hoisted(() => ({
@@ -14,11 +17,13 @@ const mocks = vi.hoisted(() => ({
   getJson: vi.fn(),
   scan: vi.fn(),
   postJson: vi.fn(),
-  toggle: vi.fn()
+  toggle: vi.fn(),
+  executeWebviewScript: vi.fn()
 }))
 const api = {
   http: { get: mocks.get, getJson: mocks.getJson, postJson: mocks.postJson },
-  extensions: { defaultScan: mocks.scan, toggle: mocks.toggle }
+  extensions: { defaultScan: mocks.scan, toggle: mocks.toggle },
+  apps: { executeWebviewScript: mocks.executeWebviewScript }
 } as unknown as import('@syncshio/kano-plugin-sdk').PluginApi
 vi.mock('@syncshio/kano-plugin-sdk/host', () => ({
   createLaunchCheck: vi.fn(),
@@ -344,5 +349,80 @@ describe('workflow inspection against execution server', () => {
     await enableWorkflowExtension(api, app, installed)
     await enableWorkflowExtension(api, app, { ...installed, enabled: true })
     expect(mocks.toggle.mock.calls).toEqual([[app.id, 'pack', true]])
+  })
+
+  it('strips multimodal extensions for temporary workflow stems', () => {
+    expect(workflowDisplayStem('../output/中文_00012_.png')).toBe('中文_00012_')
+    expect(workflowDisplayStem('D:\\videos\\clip.mp4')).toBe('clip')
+    expect(workflowDisplayStem('music.flac')).toBe('music')
+    expect(workflowDisplayStem('character.glb')).toBe('character')
+    expect(workflowDisplayStem('.json')).toBe('workflow')
+  })
+
+  it('loads UI workflows and API prompts directly into ComfyUI WebUI memory without writing /userdata', async () => {
+    const loadGraphData = vi.fn().mockResolvedValue(true)
+    const loadApiJson = vi.fn().mockResolvedValue(true)
+    const comfyApp: Record<string, unknown> = {
+      vueAppReady: false,
+      rootGraph: null,
+      canvas: null,
+      loadGraphData,
+      loadApiJson
+    }
+    const liteGraph: { registered_node_types: Record<string, unknown> } = {
+      registered_node_types: {}
+    }
+    vi.stubGlobal('window', { app: comfyApp, LiteGraph: liteGraph })
+
+    try {
+      mocks.executeWebviewScript.mockImplementation(async (_appId: string, script: string) => {
+        setTimeout(() => {
+          comfyApp.rootGraph = {}
+          comfyApp.canvas = {}
+          comfyApp.vueAppReady = true
+        }, 20)
+        setTimeout(() => {
+          liteGraph.registered_node_types.KSampler = {}
+        }, 60)
+        return await (0, eval)(script)
+      })
+
+      const uiFlow = parseWorkflow(
+        { nodes: [{ id: 1, type: 'KSampler' }], extra: { ds: { scale: 1 } } },
+        'outputs/portrait.webp'
+      )
+      await openWorkflowInWebui(api, app, uiFlow)
+      expect(mocks.postJson).not.toHaveBeenCalled()
+      expect(mocks.executeWebviewScript).toHaveBeenCalledWith(
+        app.id,
+        expect.any(String),
+        expect.objectContaining({ openTab: true, userGesture: true, timeoutMs: 30_000 })
+      )
+      expect(loadGraphData).toHaveBeenCalledExactlyOnceWith(uiFlow.source, true, true, 'portrait')
+
+      const apiFlow = parseWorkflow(
+        { '1': { class_type: 'KSampler', inputs: { seed: 7 } } },
+        'api_prompt.json'
+      )
+      await openWorkflowInWebui(api, app, apiFlow)
+      expect(loadApiJson).toHaveBeenCalledExactlyOnceWith(apiFlow.source, 'api_prompt')
+
+      // Fallback to handleFile when loadApiJson is absent on older/forked frontends.
+      delete comfyApp.loadApiJson
+      const handleFile = vi.fn().mockResolvedValue(undefined)
+      comfyApp.handleFile = handleFile
+      const fallbackScript = buildComfyWebuiLoadScript(apiFlow, 1000)
+      const fallbackRes = await (0, eval)(fallbackScript)
+      expect(fallbackRes).toEqual({ ok: true })
+      expect(handleFile).toHaveBeenCalledOnce()
+
+      loadGraphData.mockRejectedValueOnce(new Error('画布节点校验失败'))
+      await expect(openWorkflowInWebui(api, app, uiFlow)).rejects.toThrow('画布节点校验失败')
+      await expect(openWorkflowInWebui(api, { ...app, status: 'stopped' }, uiFlow)).rejects.toThrow(
+        '先启动'
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

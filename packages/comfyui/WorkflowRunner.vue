@@ -54,7 +54,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   launch: []
   retry: []
-  saveAndOpenWebui: []
+  openInWebui: []
   setCover: [fullPath: string]
   close: []
 }>()
@@ -633,7 +633,7 @@ async function openOutputsTab() {
           </li>
         </ul>
         <div class="pt-2">
-          <Button label="保存工作流并打开 WebUI" @click="emit('saveAndOpenWebui')" />
+          <Button label="发送到 WebUI" icon="i-lucide-send" @click="emit('openInWebui')" />
         </div>
       </div>
     </div>
